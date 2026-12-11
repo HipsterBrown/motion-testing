@@ -114,3 +114,19 @@ Basic Base Scenes 13-18 cover a variety of situations where planning for a base 
 | baseScene4      | Move around one corner on a large office map                                           |
 | baseScene5      | Move a medium distance on a large office map with narrow hallways along the path       |
 | baseScene6      | Move a large distance on a large office map with many obstacles in the way             |
+
+## MotionBenchMaker benchmark
+
+The `mbm` package plans the [MotionBenchMaker](https://github.com/KavrakiLab/motion_bench_maker) Panda problems (7 families, 100 problems each) with Viam's arm planner, so results line up with published MoveIt/OMPL and [VAMP](https://github.com/KavrakiLab/vamp) numbers.
+
+```bash
+go run ./cmd-mbm run --tier=pr mine             # problems 1-10 per family, 3 seeds (210 plans)
+go run ./cmd-mbm run --tier=full --family=cage mine  # all 100 problems of one family, 1 seed
+go run ./cmd-mbm report mine                    # per-family table
+go run ./cmd-mbm report baseline mine           # comparison; exits 1 on a regression
+go run ./cmd-mbm ompl-log mine                  # OMPL .log files for Planner Arena
+```
+
+Results go to `results/mbm/<name>/` (one JSON line per plan). Scoring re-checks every returned path for collisions at 0.1° joint steps; a path that fails is counted as `invalid`, never as a success. Like the planner, the re-check ignores collisions already present at a problem's start configuration (MBM starts are valid). Problems in a family run in order in one process, so armplanning's in-process roadmap is warm after the first problem.
+
+Data: problems are MotionBenchMaker's (BSD-3, `mbm/data/problems/LICENSE`); the Panda URDF and meshes are from VAMP (Apache-2.0, `mbm/data/panda/LICENSE`), converted for rdk by `mbm/data/panda/convert.py`.
