@@ -1,0 +1,46 @@
+name: MBM compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: rdk ref for the baseline (empty = the version pinned in go.mod)
+        default: ''
+      modified_ref:
+        description: rdk ref to compare against the baseline
+        default: main
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # go.viam.com/rdk links against nlopt through cgo, which resolves it with pkg-config.
+      - name: Install nlopt
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libnlopt-dev
+      - name: Plan with baseline rdk
+        env:
+          BASELINE_REF: ${{ inputs.baseline_ref }}
+        run: |
+          if [ -n "$BASELINE_REF" ]; then mbm/ci/use-rdk.sh "$BASELINE_REF"; fi
+          go run ./cmd-mbm run --tier=pr baseline
+          git checkout go.mod go.sum
+      - name: Plan with modified rdk
+        env:
+          MODIFIED_REF: ${{ inputs.modified_ref }}
+        run: |
+          mbm/ci/use-rdk.sh "$MODIFIED_REF"
+          go run ./cmd-mbm run --tier=pr modified
+          git checkout go.mod go.sum
+      # Scoring runs on the pinned rdk so both runs are judged by the same collision checker.
+      - name: Report
+        run: go run ./cmd-mbm report baseline modified >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mbm-compare
+          path: results/mbm

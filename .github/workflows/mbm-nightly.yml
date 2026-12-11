@@ -1,0 +1,43 @@
+name: MBM nightly
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      rdk_ref:
+        description: rdk ref to benchmark
+        default: main
+
+jobs:
+  full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install nlopt
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libnlopt-dev
+      - name: Plan every family, one process each
+        env:
+          RDK_REF: ${{ inputs.rdk_ref || 'main' }}
+        run: |
+          mbm/ci/use-rdk.sh "$RDK_REF"
+          go build -o mbm-bin ./cmd-mbm
+          for f in table_pick table_under_pick box bookshelf_small bookshelf_tall bookshelf_thin cage; do
+            ./mbm-bin run --tier=full --family="$f" nightly
+          done
+          git checkout go.mod go.sum
+      - name: Report and OMPL logs
+        if: always()
+        run: |
+          git checkout go.mod go.sum  # score on the pinned rdk even if planning failed midway
+          go run ./cmd-mbm report nightly >> "$GITHUB_STEP_SUMMARY"
+          go run ./cmd-mbm ompl-log nightly
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mbm-nightly
+          path: results/mbm/nightly
