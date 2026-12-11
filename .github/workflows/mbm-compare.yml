@@ -10,10 +10,15 @@ on:
         description: rdk ref to compare against the baseline
         default: main
 
+permissions:
+  contents: read
+
 jobs:
   compare:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      GOTOOLCHAIN: auto
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -26,14 +31,18 @@ jobs:
         env:
           BASELINE_REF: ${{ inputs.baseline_ref }}
         run: |
-          if [ -n "$BASELINE_REF" ]; then mbm/ci/use-rdk.sh "$BASELINE_REF"; fi
+          if [ -n "$BASELINE_REF" ]; then
+            export $(mbm/ci/use-rdk.sh "$BASELINE_REF" | tee /dev/stderr | tail -1)
+          else
+            export MBM_RDK="pinned-$(go list -m -f '{{.Version}}' go.viam.com/rdk)"
+          fi
           go run ./cmd-mbm run --tier=pr baseline
           git checkout go.mod go.sum
       - name: Plan with modified rdk
         env:
           MODIFIED_REF: ${{ inputs.modified_ref }}
         run: |
-          mbm/ci/use-rdk.sh "$MODIFIED_REF"
+          export $(mbm/ci/use-rdk.sh "$MODIFIED_REF" | tee /dev/stderr | tail -1)
           go run ./cmd-mbm run --tier=pr modified
           git checkout go.mod go.sum
       # Scoring runs on the pinned rdk so both runs are judged by the same collision checker.

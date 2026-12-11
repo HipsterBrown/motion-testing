@@ -67,7 +67,12 @@ func Run(ctx context.Context, tier Tier, dir string, families []string, logger l
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	if err := writeMeta(dir, newMeta(ctx, tier.Name)); err != nil {
+	// Keep the first process's meta (start time, host) when several per-family runs share dir.
+	if _, err := os.Stat(filepath.Join(dir, "meta.json")); errors.Is(err, os.ErrNotExist) {
+		if err := writeMeta(dir, newMeta(ctx, tier.Name)); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	// Never load or save roadmaps on disk; a run must not depend on earlier runs.
@@ -212,12 +217,20 @@ func readRecords(path string) (recs []Record, err error) {
 
 func newMeta(ctx context.Context, tier string) Meta {
 	m := Meta{
-		Tier: tier, RDK: rdkVersion(), SHA: gitSHA(ctx), CPU: cpuModel(ctx),
+		Tier: tier, RDK: rdkLabel(), SHA: gitSHA(ctx), CPU: cpuModel(ctx),
 		Cores: runtime.NumCPU(), GoMaxProcs: runtime.GOMAXPROCS(0),
 		Started: time.Now().UTC().Format(time.RFC3339),
 	}
 	m.Host, _ = os.Hostname()
 	return m
+}
+
+// rdkLabel prefers MBM_RDK, set by CI to "<ref>@<sha>", over what the build info can tell.
+func rdkLabel() string {
+	if v := os.Getenv("MBM_RDK"); v != "" {
+		return v
+	}
+	return rdkVersion()
 }
 
 func rdkVersion() string {

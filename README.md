@@ -130,3 +130,5 @@ go run ./cmd-mbm ompl-log mine                  # OMPL .log files for Planner Ar
 Results go to `results/mbm/<name>/` (one JSON line per plan). Scoring re-checks every returned path for collisions at 0.1° joint steps; a path that fails is counted as `invalid`, never as a success. Like the planner, the re-check ignores collisions already present at a problem's start configuration (MBM starts are valid). Problems in a family run in order in one process, so armplanning's in-process roadmap is warm after the first problem.
 
 Data: problems are MotionBenchMaker's (BSD-3, `mbm/data/problems/LICENSE`); the Panda URDF and meshes are from VAMP (Apache-2.0, `mbm/data/panda/LICENSE`), converted for rdk by `mbm/data/panda/convert.py`.
+
+The `MBM compare` and `MBM nightly` workflows are in `.github/workflows/`; scheduled workflows stay disabled in a fork until Actions is enabled on it.

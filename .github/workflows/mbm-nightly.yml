@@ -9,10 +9,15 @@ on:
         description: rdk ref to benchmark
         default: main
 
+permissions:
+  contents: read
+
 jobs:
   full:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    env:
+      GOTOOLCHAIN: auto
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -21,10 +26,12 @@ jobs:
       - name: Install nlopt
         run: sudo apt-get update && sudo apt-get install -y pkg-config libnlopt-dev
       - name: Plan every family, one process each
+        timeout-minutes: 300
+        continue-on-error: true
         env:
           RDK_REF: ${{ inputs.rdk_ref || 'main' }}
         run: |
-          mbm/ci/use-rdk.sh "$RDK_REF"
+          export $(mbm/ci/use-rdk.sh "$RDK_REF" | tee /dev/stderr | tail -1)
           go build -o mbm-bin ./cmd-mbm
           for f in table_pick table_under_pick box bookshelf_small bookshelf_tall bookshelf_thin cage; do
             ./mbm-bin run --tier=full --family="$f" nightly

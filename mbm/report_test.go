@@ -44,9 +44,13 @@ func TestRegressions(t *testing.T) {
 		{"time +20% but only +2 ms", FamilySummary{Success60: 0.95, MedianOkS: 0.012}, true, nil},
 		{"path +6%", FamilySummary{Success60: 0.95, MedianOkS: 0.1, JointLength: 4.24}, true, []string{"path length"}},
 		{"invalid", FamilySummary{Success60: 0.95, MedianOkS: 0.1, JointLength: 4, Invalid: 1}, false, []string{"invalid paths"}},
+		{"invalid same as baseline", FamilySummary{Success60: 0.95, MedianOkS: 0.1, JointLength: 4, Invalid: 2}, false, nil},
 	}
 	for _, c := range cases {
 		b := base
+		if c.name == "invalid same as baseline" {
+			b.Invalid = 2
+		}
 		if c.name == "time +20% but only +2 ms" {
 			b.MedianOkS = 0.010
 			b.JointLength = 0
@@ -62,6 +66,22 @@ func TestMarkdownMentionsWarmCaches(t *testing.T) {
 	for _, want := range []string{"cage", "v1.19.0", "warm"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+}
+
+func TestCompareMissingFamily(t *testing.T) {
+	s := func(f string) FamilySummary { return FamilySummary{Family: f, Success60: 1, JointLength: 1} }
+	base, mod := []FamilySummary{s("cage"), s("box")}, []FamilySummary{s("cage"), s("bookshelf_tall")}
+	md, regressed := Compare(Meta{Tier: "pr"}, Meta{Tier: "full"}, base, mod)
+	if !regressed {
+		t.Error("missing families must count as a regression")
+	}
+	for _, want := range []string{
+		"| box | | | | | missing in modified |", "| bookshelf_tall | | | | | missing in baseline |", "Tiers differ",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q:\n%s", want, md)
 		}
 	}
 }

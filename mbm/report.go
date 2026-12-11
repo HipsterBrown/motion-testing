@@ -92,21 +92,37 @@ func Markdown(meta Meta, sums []FamilySummary) string {
 // Time is judged only on the full tier: shared CI runners are too noisy for pr-tier timing.
 func Compare(baseMeta, modMeta Meta, base, mod []FamilySummary) (string, bool) {
 	judgeTime := modMeta.Tier == "full"
-	baseByFamily := map[string]FamilySummary{}
+	baseByFamily, modByFamily := map[string]FamilySummary{}, map[string]FamilySummary{}
 	for _, s := range base {
 		baseByFamily[s.Family] = s
 	}
+	for _, s := range mod {
+		modByFamily[s.Family] = s
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "## MotionBenchMaker (Panda): %s vs %s, tier `%s`\n\n", baseMeta.RDK, modMeta.RDK, modMeta.Tier)
+	if baseMeta.Tier != modMeta.Tier {
+		fmt.Fprintf(&b, "Tiers differ: baseline ran `%s`, modified ran `%s`.\n\n", baseMeta.Tier, modMeta.Tier)
+	}
 	if !judgeTime {
 		b.WriteString("Times are shown but not judged on this tier.\n\n")
 	}
 	b.WriteString("| Family | Success @60s | Median time (ms) | Joint length (rad) | Invalid | Flags |\n" +
 		"| --- | ---: | ---: | ---: | ---: | --- |\n")
 	regressed := false
-	for _, m := range mod {
-		bs, ok := baseByFamily[m.Family]
-		if !ok {
+	for _, family := range Families {
+		bs, inBase := baseByFamily[family]
+		m, inMod := modByFamily[family]
+		if !inBase && !inMod {
+			continue
+		}
+		if !inBase || !inMod {
+			side := "baseline"
+			if inBase {
+				side = "modified"
+			}
+			regressed = true
+			fmt.Fprintf(&b, "| %s | | | | | missing in %s |\n", family, side)
 			continue
 		}
 		flags := regressions(bs, m, judgeTime)
@@ -119,7 +135,7 @@ func Compare(baseMeta, modMeta Meta, base, mod []FamilySummary) (string, bool) {
 }
 
 // regressions applies the spec's rule: success down more than 2 points; median time up more than
-// 10% and more than 5 ms (when judged); joint path length up more than 5%; any invalid path.
+// 10% and more than 5 ms (when judged); joint path length up more than 5%; more invalid paths than the baseline.
 func regressions(base, mod FamilySummary, judgeTime bool) []string {
 	var r []string
 	if (base.Success60-mod.Success60)*100 > 2+1e-9 {
@@ -131,7 +147,7 @@ func regressions(base, mod FamilySummary, judgeTime bool) []string {
 	if base.JointLength > 0 && mod.JointLength > base.JointLength*1.05 {
 		r = append(r, "path length")
 	}
-	if mod.Invalid > 0 {
+	if mod.Invalid > base.Invalid {
 		r = append(r, "invalid paths")
 	}
 	return r

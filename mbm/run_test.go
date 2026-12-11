@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +64,19 @@ func TestRunOneProblem(t *testing.T) {
 	}
 	if len(recs) != 1 || recs[0].Outcome != "ok" || len(recs[0].Waypoints) < 2 {
 		t.Fatalf("got %+v", recs)
+	}
+}
+
+func TestRunKeepsExistingMeta(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeMeta(dir, Meta{Tier: "t", Started: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), Tier{Name: "t"}, dir, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil || !strings.Contains(string(b), `"first"`) {
+		t.Fatalf("meta overwritten: %s, %v", b, err)
 	}
 }
