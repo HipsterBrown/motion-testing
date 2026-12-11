@@ -1,0 +1,131 @@
+// Command cmd-mbm runs and reports the MotionBenchMaker benchmark.
+//
+//	cmd-mbm run [--tier=pr|full] [--family=F] [-v] <name>   plan into results/mbm/<name>
+//	cmd-mbm report <name> [<modified>]                      markdown to stdout and results/mbm/<last>/mbm.md
+//	cmd-mbm ompl-log <name>                                 results/mbm/<name>/ompl/<family>.log
+//
+// report exits 1 when a comparison flags a regression.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"go.viam.com/rdk/logging"
+
+	"go.viam.com/motiontesting/mbm"
+)
+
+func main() {
+	if err := realMain(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+}
+
+func resultsDir(name string) string { return filepath.Join("results", "mbm", name) }
+
+func realMain() error {
+	if len(os.Args) < 2 {
+		return fmt.Errorf("usage: cmd-mbm run, report or ompl-log, see the package doc")
+	}
+	ctx := context.Background()
+	fset := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+	tierName := fset.String("tier", "pr", "pr or full")
+	family := fset.String("family", "", "run only this family")
+	verbose := fset.Bool("v", false, "log every plan")
+	if err := fset.Parse(os.Args[2:]); err != nil {
+		return err
+	}
+	args := fset.Args()
+
+	switch os.Args[1] {
+	case "run":
+		if len(args) != 1 {
+			return fmt.Errorf("run needs a name")
+		}
+		tier, ok := mbm.Tiers[*tierName]
+		if !ok {
+			return fmt.Errorf("unknown tier %q", *tierName)
+		}
+		families := mbm.Families
+		if *family != "" {
+			families = []string{*family}
+		}
+		var logger logging.Logger
+		if *verbose {
+			logger = logging.NewLogger("mbm")
+		}
+		return mbm.Run(ctx, tier, resultsDir(args[0]), families, logger)
+
+	case "report":
+		if len(args) < 1 || len(args) > 2 {
+			return fmt.Errorf("report needs one or two names")
+		}
+		var metas []mbm.Meta
+		var sums [][]mbm.FamilySummary
+		for _, name := range args {
+			recs, meta, err := mbm.ReadResults(resultsDir(name))
+			if err != nil {
+				return err
+			}
+			scored, err := mbm.Score(ctx, recs, nil)
+			if err != nil {
+				return err
+			}
+			metas = append(metas, meta)
+			sums = append(sums, mbm.Summarize(scored))
+		}
+		md := mbm.Markdown(metas[0], sums[0])
+		regressed := false
+		if len(args) == 2 {
+			md, regressed = mbm.Compare(metas[0], metas[1], sums[0], sums[1])
+			md += "\n" + mbm.Markdown(metas[1], sums[1])
+		}
+		if _, err := os.Stdout.WriteString(md); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(resultsDir(args[len(args)-1]), "mbm.md"), []byte(md), 0o600); err != nil {
+			return err
+		}
+		if regressed {
+			os.Exit(1)
+		}
+		return nil
+
+	case "ompl-log":
+		if len(args) != 1 {
+			return fmt.Errorf("ompl-log needs a name")
+		}
+		recs, meta, err := mbm.ReadResults(resultsDir(args[0]))
+		if err != nil {
+			return err
+		}
+		scored, err := mbm.Score(ctx, recs, nil)
+		if err != nil {
+			return err
+		}
+		dir := filepath.Join(resultsDir(args[0]), "ompl")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return err
+		}
+		for _, s := range mbm.Summarize(scored) {
+			f, err := os.Create(filepath.Join(dir, s.Family+".log"))
+			if err != nil {
+				return err
+			}
+			err = mbm.WriteOMPLLog(f, s.Family, meta, scored)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown command %q", os.Args[1])
+}
