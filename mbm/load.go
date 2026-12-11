@@ -179,15 +179,23 @@ func Load(family string, id int) (*Problem, error) {
 		}
 	}
 
+	if p.FS, err = pandaFS(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// pandaFS is a frame system holding only the Panda, at the world origin as in MBM.
+func pandaFS() (*referenceframe.FrameSystem, error) {
 	model, err := pandaModel()
 	if err != nil {
 		return nil, err
 	}
-	p.FS = referenceframe.NewEmptyFrameSystem("mbm")
-	if err := p.FS.AddFrame(model, p.FS.World()); err != nil {
+	fs := referenceframe.NewEmptyFrameSystem("mbm")
+	if err := fs.AddFrame(model, fs.World()); err != nil {
 		return nil, err
 	}
-	return p, nil
+	return fs, nil
 }
 
 func readYAML(path string, v any) error {

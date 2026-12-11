@@ -1,7 +1,6 @@
 package mbm
 
 import (
-	"context"
 	"slices"
 	"testing"
 
@@ -98,9 +97,3 @@ func TestStartAndGoalCollisionFree(t *testing.T) {
 		}
 	}
 }
-
-// TEMP until Task 6.
-type checker struct{}
-
-func newChecker(*Problem, logging.Logger) (*checker, error) { return &checker{}, nil }
-func (*checker) check(context.Context, []float64) error     { return nil }

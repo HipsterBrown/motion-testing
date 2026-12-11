@@ -1,0 +1,82 @@
+package mbm
+
+import (
+	"math"
+	"testing"
+
+	"github.com/golang/geo/r3"
+	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/spatialmath"
+)
+
+func TestSmoothness(t *testing.T) {
+	if got := smoothness([][]float64{{0, 0}, {1, 0}, {2, 0}}); got != 0 {
+		t.Fatalf("straight path smoothness = %v, want 0", got)
+	}
+	// Right angle with unit segments: angle pi/2, k = 2*(pi/2)/(1+1) = pi/2, s = k^2.
+	got := smoothness([][]float64{{0, 0}, {1, 0}, {1, 1}})
+	if want := math.Pi * math.Pi / 4; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("right angle smoothness = %v, want %v", got, want)
+	}
+}
+
+func TestSucceededWithin(t *testing.T) {
+	s := Scored{Record: Record{Outcome: "ok", TimeS: 1.5}}
+	if s.SucceededWithin(1) || !s.SucceededWithin(5) {
+		t.Fatal("1.5 s plan: want fail @1s, pass @5s")
+	}
+	s.Outcome = "invalid"
+	if s.SucceededWithin(60) {
+		t.Fatal("invalid plan counted as success")
+	}
+}
+
+// A segment whose endpoints are clear but which sweeps through a 1 mm wall must fail the re-check.
+func TestRecheckCatchesThinWall(t *testing.T) {
+	ctx := t.Context()
+	logger := logging.NewBlankLogger("test")
+	model, err := pandaModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []float64{0, -0.785, 0, -2.356, 0, 1.571, 0.785}
+	start := append([]float64{}, base...)
+	start[0] = -0.6
+	goal := append([]float64{}, base...)
+	goal[0] = 0.6
+	ee, err := model.Transform(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wall at the end effector's mid-sweep position, 1 mm thin along the sweep direction
+	// (tangent to the circle about the base's z-axis), 100 mm along the radius and z.
+	theta := math.Atan2(ee.Point().Y, ee.Point().X)
+	wallPose := spatialmath.NewPose(ee.Point(), &spatialmath.R4AA{Theta: theta, RZ: 1})
+	wall, err := spatialmath.NewBox(wallPose, r3.Vector{X: 100, Y: 1, Z: 100}, "wall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := pandaFS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	obstacles := []spatialmath.Geometry{wall}
+	fromStart, err := newChecker(&Problem{Start: start, Goal: goal, Obstacles: obstacles, FS: fs}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A checker ignores collisions present at its seed, so each end is checked from the other.
+	fromGoal, err := newChecker(&Problem{Start: goal, Goal: start, Obstacles: obstacles, FS: fs}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fromGoal.check(ctx, start); err != nil {
+		t.Fatalf("test setup: start collides: %v", err)
+	}
+	if err := fromStart.check(ctx, goal); err != nil {
+		t.Fatalf("test setup: goal collides: %v", err)
+	}
+	if ok, _ := fromStart.pathClear(ctx, [][]float64{start, goal}); ok {
+		t.Fatal("re-check passed a path through a 1 mm wall")
+	}
+}
