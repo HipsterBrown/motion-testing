@@ -88,8 +88,10 @@ func Markdown(meta Meta, sums []FamilySummary) string {
 	return b.String()
 }
 
-// Compare renders baseline vs modified per family and reports whether any family regressed.
-// Time is judged only on the full tier: shared CI runners are too noisy for pr-tier timing.
+// Compare renders baseline vs modified per family and reports whether the comparison fails.
+// Flags are always shown, but only the full tier fails: on the pr tier one plan out of 30 moves
+// success by more than the 2-point threshold, a grazing contact can flip a plan's re-check verdict
+// between CPUs, and shared CI runners are too noisy for timing.
 func Compare(baseMeta, modMeta Meta, base, mod []FamilySummary) (string, bool) {
 	judgeTime := modMeta.Tier == "full"
 	baseByFamily, modByFamily := map[string]FamilySummary{}, map[string]FamilySummary{}
@@ -105,7 +107,7 @@ func Compare(baseMeta, modMeta Meta, base, mod []FamilySummary) (string, bool) {
 		fmt.Fprintf(&b, "Tiers differ: baseline ran `%s`, modified ran `%s`.\n\n", baseMeta.Tier, modMeta.Tier)
 	}
 	if !judgeTime {
-		b.WriteString("Times are shown but not judged on this tier.\n\n")
+		b.WriteString("Flags are informational on this tier and times are not judged; the full tier gates.\n\n")
 	}
 	b.WriteString("| Family | Success @60s | Median time (ms) | Joint length (rad) | Invalid | Flags |\n" +
 		"| --- | ---: | ---: | ---: | ---: | --- |\n")
@@ -131,7 +133,7 @@ func Compare(baseMeta, modMeta Meta, base, mod []FamilySummary) (string, bool) {
 			m.Family, pct(bs.Success60), pct(m.Success60), bs.MedianOkS*1000, m.MedianOkS*1000,
 			bs.JointLength, m.JointLength, bs.Invalid, m.Invalid, strings.Join(flags, ", "))
 	}
-	return b.String(), regressed
+	return b.String(), regressed && judgeTime
 }
 
 // regressions applies the spec's rule: success down more than 2 points; median time up more than

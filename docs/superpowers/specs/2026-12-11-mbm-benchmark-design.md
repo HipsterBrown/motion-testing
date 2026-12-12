@@ -111,7 +111,9 @@ geometry bugs. Independent geometry checking is Layer 2 (MuJoCo).
   and p95 time, joint and EE length, smoothness, invalid count); header with SHA, CPU, cores, tier.
 - `report <baseline> <modified>` -> same table with deltas. Flag a family when: success drops more
   than 2 points; median time grows more than 10% and more than 5 ms; path length grows more than
-  5%; more invalid paths than the baseline. On the `pr` tier, time is shown but never flagged.
+  5%; more invalid paths than the baseline. On the `pr` tier, flags are shown but informational and time is never flagged; only a
+  full-tier comparison fails (one plan in 30 exceeds the 2-point success threshold, and grazing
+  contacts can flip a re-check verdict between CPUs).
 - `ompl-log <name>` -> one OMPL benchmark `.log` per family: experiment = family, one planner
   `viam_armplanning`, properties named as OMPL does (`time REAL`, `solved BOOLEAN`,
   `solution length REAL`, `solution smoothness REAL`, ...). `ompl_benchmark_statistics.py` turns

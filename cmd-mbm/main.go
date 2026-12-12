@@ -4,7 +4,7 @@
 //	cmd-mbm report <name> [<modified>]                      markdown to stdout and results/mbm/<last>/mbm.md
 //	cmd-mbm ompl-log <name>                                 results/mbm/<name>/ompl/<family>.log
 //
-// report exits 1 when a comparison flags a regression.
+// report exits 1 when a full-tier comparison flags a regression; pr-tier flags are informational.
 package main
 
 import (

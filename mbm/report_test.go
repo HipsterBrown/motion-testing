@@ -85,3 +85,19 @@ func TestCompareMissingFamily(t *testing.T) {
 		}
 	}
 }
+
+// On the pr tier one plan in 30 moves success past the threshold, so flags inform but don't fail.
+func TestComparePRTierIsInformational(t *testing.T) {
+	base := []FamilySummary{{Family: "cage", Success60: 1, JointLength: 5}}
+	mod := []FamilySummary{{Family: "cage", Success60: 29.0 / 30, JointLength: 5, Invalid: 1}}
+	md, failed := Compare(Meta{Tier: "pr"}, Meta{Tier: "pr"}, base, mod)
+	if failed {
+		t.Error("pr-tier comparison must not fail")
+	}
+	if !strings.Contains(md, "success, invalid paths") || !strings.Contains(md, "informational") {
+		t.Errorf("pr-tier flags must still show:\n%s", md)
+	}
+	if _, failed := Compare(Meta{Tier: "full"}, Meta{Tier: "full"}, base, mod); !failed {
+		t.Error("full-tier comparison with the same flags must fail")
+	}
+}
