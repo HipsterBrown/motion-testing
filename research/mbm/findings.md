@@ -112,3 +112,18 @@
   no pair loses checking. Must-fix list empty.
 - Design caveat for the PR text: such a pair stays at the plain buffer for the whole motion, even after
   it clears the margin (alternative: min(margin, start distance)).
+
+## Iteration 10 confirmation runs: kept (rdk b6cc0f46d)
+
+- All 7 fixes hold in the failing-set run and in all three full runs; 700/700 valid, 0 new failures,
+  near misses 262 -> 10, path ratio 1.004.
+- Worst-family time vs baseline: run 1 1.201 / 2.020, run 2 1.263 / 2.185, run 3 1.194 / 2.004
+  (median / p95). A first run 3 was discarded: it overlapped a scorer run that pushed load to ~50.
+- Noise: the same iteration 10 code run 1 vs run 2 differs by up to 1.060 / 1.112; the baseline A/A
+  pair by 1.006 / 1.023, so run-to-run variation on this machine is not constant.
+- Iteration 10 vs iteration 9 (same 700 problems): median 0.96-1.00, p95 <= 1.038, path 1.000.
+  The review fixes cost nothing measurable.
+- None of the 700 problems start with an obstacle pair within 1 mm, so the start-pair re-check never
+  runs on this benchmark; its only cost is one extra start-state check per planning segment.
+- Run 2 exceeds the median 1.20 / p95 2.1 guardrail; the user chose to keep iteration 10 given the
+  iteration 9 comparison.
