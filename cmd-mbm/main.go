@@ -149,7 +149,7 @@ func realMain() error {
 			return err
 		}
 		if regressed {
-			os.Exit(1)
+			os.Exit(1) //nolint:gocritic // process ends; stop() only unregisters signals
 		}
 		return nil
 
