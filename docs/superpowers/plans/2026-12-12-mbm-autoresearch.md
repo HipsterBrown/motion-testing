@@ -253,6 +253,9 @@ for iteration in 1..:
   stays fixed; harness bugs found mid-loop stop the loop and go to the human). The one allowed
   exception: a problem seen flipping outcome between two runs of the same rdk commit (A/A, a
   failing.set rerun, or Phase 4) is appended to `unstable.set`, with a log.tsv row saying so.
+  After it grows, recompute `best`'s objective count with the new set before the next
+  comparison. A target problem that lands in `unstable.set` is reported as not fixed, never as
+  dropped from the target.
 
 **Log row (`log.tsv` columns):** iteration, date, hypothesis, rdk commit (or "reverted"), files
 touched, failing.set fixed/total, canary new failures, full-set valid successes, invalid, near
