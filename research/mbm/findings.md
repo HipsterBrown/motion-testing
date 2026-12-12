@@ -29,3 +29,15 @@
   bound, not only the skip.
 - Cost of checking every state: paired time median up to 1.34x, p95 up to 2.32x per family. Any real
   fix must beat this.
+
+## Iteration 2: sound per-step displacement bound (rejected, patch in patches/it2-displacement-bound.patch)
+
+- Steps sized so no geometry point moves more than 2 mm per step, using a configuration-independent
+  per-joint reach (sum of downstream link norms + geometry extent), and skips sized by the same bound
+  (x2 for self-collision). The bound held in a 200-config property test on the UR5e.
+- **Correctness hypothesis confirmed:** all 7 Mac failures fixed, including table_pick 80 and cage 73
+  that survived iteration 1; no new collisions in the failing or canary sets.
+- **Too slow:** canary paired time median up to 2.7x, p95 up to 22.7x; bookshelf_small 100 times out.
+  The reach is far too loose (it assumes a fully stretched arm), so steps are much finer than needed.
+- Next: a configuration-dependent bound (actual distance from each joint axis to downstream geometry
+  at the segment start, plus what downstream joints can add over the segment).

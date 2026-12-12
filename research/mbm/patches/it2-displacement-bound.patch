@@ -1,0 +1,442 @@
+motionplan/armplanning/smooth.go --- Go
+325         // them can be within the c  325         // them can be within the c
+... lose threshold either. Topological   ... lose threshold either. Topological
+326         // constraints carry no suc  326         // constraints carry no suc
+... h bound but are cheap; verify them   ... h bound but are cheap; verify them 
+... per                                  ... per
+327         // skipped state.            327         // skipped state.
+...                                      328         // MBM-RESEARCH iteration 2
+...                                      ... : InterpolateSegmentFS now steps fi
+...                                      ... nely enough for distal
+...                                      329         // geometry, and the skip u
+...                                      ... ses the real per-step displacement 
+...                                      ... bound when available.
+328         canSkip := int(min(100, (cl  330         canSkip := motionplan.SkipS
+... osestObstacle-closeThreshold)/resol  ... tepsForClearance(segment, len(inter
+... ution))                              ... polated)-1, closestObstacle, closeT
+...                                      ... hreshold, resolution)
+329         for j := i + 1; j <= i+canS  331         for j := i + 1; j <= i+canS
+... kip && j < len(interpolated)-1; j++  ... kip && j < len(interpolated)-1; j++
+...  {                                   ...  {
+330             if err := psc.Checker.C  332             if err := psc.Checker.C
+... heckStateFSTopoOnly(&motionplan.Sta  ... heckStateFSTopoOnly(&motionplan.Sta
+... teFS{                                ... teFS{
+331                 FS:            psc.  333                 FS:            psc.
+... pc.fs,                               ... pc.fs,
+
+motionplan/constraint_checker.go --- 1/2 --- Go
+411         // distal geometry on a lev  411         // distal geometry on a lev
+... er arm, so the raw clearance skip c  ... er arm, so the raw clearance skip c
+... ould                                 ... ould
+412         // overshoot through a thin  412         // overshoot through a thin
+...  obstacle; the cushion absorbs that  ...  obstacle; the cushion absorbs that
+...  too.                                ...  too.
+413         cushion := math.Max(0.1, 10  413         cushion := math.Max(0.1, 10
+... *c.collisionBufferMM)                ... *c.collisionBufferMM)
+...                                      414         // MBM-RESEARCH iteration 2
+...                                      ... : with a displacement bound, size t
+...                                      ... he skip by real per-step motion.
+414         canSkip := int(min(100, mat  415         canSkip := SkipStepsForClea
+... h.Floor((closestObstacle-cushion)/r  ... rance(ci, len(interpolatedConfigura
+... esolution)))                         ... tions)-1, closestObstacle, cushion,
+...                                      ...  resolution)
+415         if canSkip > 0 && c.topoCon  416         if canSkip > 0 && c.topoCon
+... straint != nil {                     ... straint != nil {
+416             for j := i + 1; j <= i+  417             for j := i + 1; j <= i+
+... canSkip && j < end; j++ {            ... canSkip && j < end; j++ {
+417                 topoC := &StateFS{F  418                 topoC := &StateFS{F
+... S: ci.FS, Configuration: interpolat  ... S: ci.FS, Configuration: interpolat
+... edConfigurations[j]}                 ... edConfigurations[j]}
+
+motionplan/constraint_checker.go --- 2/2 --- Go
+882 883         maxSteps = max(maxSteps, CalculateStepCount(startPos, endPos, resolution))
+883 884         maxSteps = max(maxSteps, calculateJointStepCount(startConfig, endConfig, jointStepSize))
+884 885     }
+... 886     // MBM-RESEARCH iteration 2: also bound how far distal geometry moves per step.
+... 887     if d, ok := stepDisplacementBound(ci.FS, ci.StartConfiguration, ci.EndConfiguration); ok && resolution > 0 {
+... 888         maxSteps = max(maxSteps, int(math.Ceil(d/resolution)))
+... 889     }
+885 890     return maxSteps, nil
+886 891 }
+887 892 
+
+motionplan/step_displacement.go --- Go
+ 1 package motionplan
+ 2 
+ 3 import (
+ 4     "math"
+ 5 
+ 6     "go.viam.com/rdk/referenceframe"
+ 7 )
+ 8 
+ 9 // MBM-RESEARCH iteration 2
+10 
+11 // stepDisplacementBound bounds how far, in mm, any geometry point of any moving frame can travel
+12 // between start and end: for each moving *SimpleModel, the sum over its joints of |dq|*reach
+13 // (revolute, dq in radians) or |dq| (prismatic, mm). The second return is false when no bound is
+14 // available (a moving frame that is not a *SimpleModel, or a joint without a finite reach), in
+15 // which case callers must keep their pre-existing behavior.
+16 //
+17 // ponytail: the motion of a parent frame (an arm riding on a gantry) is not propagated to the
+18 // geometry of its children; only each frame's own joints are counted. Add the parent chain's
+19 // bound to each child's if such systems need it.
+20 func stepDisplacementBound(fs *referenceframe.FrameSystem, start, end *referenceframe.LinearInputs) (float64, bool) {
+21     total := 0.0
+22     for name, startConfig := range start.Items() {
+23         if len(startConfig) == 0 {
+24             continue
+25         }
+26         endConfig := end.Get(name)
+27         model, ok := fs.Frame(name).(*referenceframe.SimpleModel)
+28         if !ok || len(endConfig) != len(startConfig) {
+29             return 0, false
+30         }
+31         reach := model.JointReach()
+32         if len(reach) != len(startConfig) {
+33             return 0, false
+34         }
+35         for j := range startConfig {
+36             dq := math.Abs(endConfig[j] - startConfig[j])
+37             switch r := reach[j]; {
+38             case math.IsInf(r, 0) || math.IsNaN(r):
+39                 return 0, false
+40             case r == referenceframe.PrismaticReach:
+41                 total += dq
+42             default:
+43                 total += dq * r
+44             }
+45         }
+46     }
+47     return total, true
+48 }
+49 
+50 // SkipStepsForClearance returns how many interpolation steps after a state with the given
+51 // clearance cannot collide, capped at 100. segment is divided into steps equal steps. When a
+52 // displacement bound is available no point moves more than D/steps per step, and the clearance may
+53 // be closed from both sides (self-collision distances move both links), hence the factor of 2.
+54 // Otherwise it assumes resolution per step, as before.
+55 func SkipStepsForClearance(segment *SegmentFS, steps int, clearance, cushion, resolution float64) int {
+56     perStep := resolution
+57     if d, ok := stepDisplacementBound(segment.FS, segment.StartConfiguration, segment.EndConfiguration); ok && steps > 0 {
+58         perStep = 2 * d / float64(steps)
+59     }
+60     room := clearance - cushion
+61     if room < 0 {
+62         return 0
+63     }
+64     if perStep <= 0 {
+65         return 100
+66     }
+67     return int(min(100, math.Floor(room/perStep)))
+68 }
+69 
+
+motionplan/step_displacement_test.go --- Go
+ 1 package motionplan
+ 2 
+ 3 import (
+ 4     "math"
+ 5     "testing"
+ 6 
+ 7     "github.com/golang/geo/r3"
+ 8     "go.viam.com/test"
+ 9 
+10     "go.viam.com/rdk/referenceframe"
+11     "go.viam.com/rdk/spatialmath"
+12 )
+13 
+14 func TestStepDisplacementBound(t *testing.T) {
+15     j, err := referenceframe.NewRotationalFrame("j", spatialmath.R4AA{RZ: 1}, referenceframe.Limit{Min: -math.Pi, Max: math.Pi})
+16     test.That(t, err, test.ShouldBeNil)
+17     l, err := referenceframe.NewStaticFrameWithGeometry("l", spatialmath.NewPoseFromPoint(r3.Vector{X: 100}),
+18         mustSphere(t, 10))
+19     test.That(t, err, test.ShouldBeNil)
+20     m, err := referenceframe.NewSerialModel("arm", []referenceframe.Frame{j, l})
+21     test.That(t, err, test.ShouldBeNil)
+22     fs := referenceframe.NewEmptyFrameSystem("fs")
+23     test.That(t, fs.AddFrame(m, fs.World()), test.ShouldBeNil)
+24 
+25     mk := func(q float64) *referenceframe.LinearInputs {
+26         li := referenceframe.NewLinearInputs()
+27         li.Put("arm", []referenceframe.Input{q})
+28         return li
+29     }
+30     d, ok := stepDisplacementBound(fs, mk(0), mk(0.5))
+31     test.That(t, ok, test.ShouldBeTrue)
+32     test.That(t, d, test.ShouldAlmostEqual, 0.5*110, 1e-9)
+33 
+34     seg := &SegmentFS{StartConfiguration: mk(0), EndConfiguration: mk(0.5), FS: fs}
+35     // 10 steps -> 5.5mm per step, 11mm of closure per step: 100mm of room skips 9
+36     test.That(t, SkipStepsForClearance(seg, 10, 100, 0, 2), test.ShouldEqual, 9)
+37 
+38     // a moving frame that is not a SimpleModel gives no bound
+39     g, err := referenceframe.NewTranslationalFrame("g", r3.Vector{X: 1}, referenceframe.Limit{Min: 0, Max: 10})
+40     test.That(t, err, test.ShouldBeNil)
+41     fs2 := referenceframe.NewEmptyFrameSystem("fs2")
+42     test.That(t, fs2.AddFrame(g, fs2.World()), test.ShouldBeNil)
+43     li := referenceframe.NewLinearInputs()
+44     li.Put("g", []referenceframe.Input{0})
+45     li2 := referenceframe.NewLinearInputs()
+46     li2.Put("g", []referenceframe.Input{5})
+47     _, ok = stepDisplacementBound(fs2, li, li2)
+48     test.That(t, ok, test.ShouldBeFalse)
+49     seg2 := &SegmentFS{StartConfiguration: li, EndConfiguration: li2, FS: fs2}
+50     test.That(t, SkipStepsForClearance(seg2, 10, 100, 0, 2), test.ShouldEqual, 50)
+51 }
+52 
+53 func mustSphere(t *testing.T, r float64) spatialmath.Geometry {
+54     g, err := spatialmath.NewSphere(spatialmath.NewZeroPose(), r, "s")
+55     test.That(t, err, test.ShouldBeNil)
+56     return g
+57 }
+58 
+
+referenceframe/model.go --- 1/2 --- Go
+  8   8     "math"
+  9   9     "math/rand"
+ 10  10     "strings"
+ ..  11     "sync"
+ 11  12 
+ 12  13     "github.com/golang/geo/r3"
+ 13  14     "github.com/pkg/errors"
+
+referenceframe/model.go --- 2/2 --- Go
+229 230     visual     map[string][]spatialmath.GeometryConfig
+230 231     properties KinematicProperties
+... 232 
+... 233     // jointReach caches JointReach.
+... 234     reachOnce  sync.Once
+... 235     jointReach []float64
+231 236 }
+232 237 
+233 238 func (m *SimpleModel) String() string {
+
+referenceframe/model_reach.go --- Go
+  1 package referenceframe
+  2 
+  3 import (
+  4     "math"
+  5 
+  6     "github.com/golang/geo/r3"
+  7 
+  8     "go.viam.com/rdk/spatialmath"
+  9 )
+ 10 
+ 11 // PrismaticReach is what JointReach reports for a prismatic joint: everything downstream moves by
+ 12 // exactly the joint's travel, in mm.
+ 13 const PrismaticReach = -1.0
+ 14 
+ 15 // JointReach returns, for each input of the model (in input order), a configuration-independent
+ 16 // upper bound in mm on the distance from that joint's axis to any point of any geometry downstream
+ 17 // of it. A revolute joint that turns by dq radians therefore moves no geometry point by more than
+ 18 // dq*reach. A prismatic joint reports PrismaticReach. An entry is +Inf when no finite bound could
+ 19 // be established (unsupported frame type, unbounded prismatic travel downstream). The result is
+ 20 // computed once and must not be modified.
+ 21 func (m *SimpleModel) JointReach() []float64 {
+ 22     m.reachOnce.Do(func() { m.jointReach = m.computeJointReach() })
+ 23     return m.jointReach
+ 24 }
+ 25 
+ 26 func (m *SimpleModel) computeJointReach() []float64 {
+ 27     children := map[string][]string{}
+ 28     for child, parent := range m.internalFS.parents {
+ 29         children[parent] = append(children[parent], child)
+ 30     }
+ 31 
+ 32     // downstream bounds |p| for every geometry point p downstream of root, relative to root's
+ 33     // origin. Rotations preserve norms, so the sum of the norms along the path is a bound that
+ 34     // holds at every configuration.
+ 35     var downstream func(root string, acc float64) float64
+ 36     downstream = func(root string, acc float64) float64 {
+ 37         best := 0.0
+ 38         for _, c := range children[root] {
+ 39             f := m.internalFS.frames[c]
+ 40             step, geomR := frameReach(f)
+ 41             best = math.Max(best, acc+step+geomR)
+ 42             best = math.Max(best, downstream(c, acc+step))
+ 43         }
+ 44         return best
+ 45     }
+ 46     reachOf := func(name string) float64 { return downstream(name, 0) }
+ 47 
+ 48     var reach []float64
+ 49     for _, f := range m.framesInOrder() {
+ 50         n := len(f.DoF())
+ 51         r := math.Inf(1)
+ 52         switch unwrapNamed(f).(type) {
+ 53         case *rotationalFrame:
+ 54             r = reachOf(f.Name())
+ 55         case *translationalFrame:
+ 56             r = PrismaticReach
+ 57         }
+ 58         for i := 0; i < n; i++ {
+ 59             reach = append(reach, r)
+ 60         }
+ 61     }
+ 62 
+ 63     // A mimic joint turns by multiplier*dq of its source, so the source also moves what is
+ 64     // downstream of the mimic. Only the revolute-by-revolute case is bounded.
+ 65     for name, mm := range m.mimicMappings {
+ 66         src := mm.sourceInputIdx
+ 67         if src < 0 || src >= len(reach) {
+ 68             continue
+ 69         }
+ 70         f := m.internalFS.frames[name]
+ 71         if _, ok := unwrapNamed(f).(*rotationalFrame); !ok || reach[src] == PrismaticReach {
+ 72             reach[src] = math.Inf(1)
+ 73             continue
+ 74         }
+ 75         reach[src] += math.Abs(mm.valueMultiplier) * reachOf(name)
+ 76     }
+ 77     return reach
+ 78 }
+ 79 
+ 80 // frameReach returns a bound on how far the frame's own transform moves its origin from its
+ 81 // parent's origin, and on how far its own geometry extends from that origin.
+ 82 func frameReach(f Frame) (step, geomR float64) {
+ 83     var geoms []spatialmath.Geometry
+ 84     switch ff := unwrapNamed(f).(type) {
+ 85     case *staticFrame:
+ 86         step = poseNorm(ff.transform)
+ 87         geoms = ff.geometries
+ 88     case *tailGeometryStaticFrame:
+ 89         step = poseNorm(ff.transform)
+ 90         geoms = ff.geometries
+ 91     case *translationalFrame:
+ 92         l := ff.limits[0]
+ 93         step = math.Max(math.Abs(l.Min), math.Abs(l.Max))
+ 94         geoms = ff.geometries
+ 95     case *rotationalFrame:
+ 96     default:
+ 97         return math.Inf(1), 0
+ 98     }
+ 99     for _, g := range geoms {
+100         geomR = math.Max(geomR, geometryReach(g))
+101     }
+102     return step, geomR
+103 }
+104 
+105 func poseNorm(p spatialmath.Pose) float64 {
+106     if p == nil {
+107         return 0
+108     }
+109     return p.Point().Norm()
+110 }
+111 
+112 // geometryReach bounds the distance from the origin of the frame holding g to any point of g.
+113 func geometryReach(g spatialmath.Geometry) float64 {
+114     center := poseNorm(g.Pose())
+115     switch gg := g.(type) {
+116     case *spatialmath.Cylinder:
+117         return geometryReach(gg.ToMesh())
+118     case *spatialmath.Mesh:
+119         r := 0.0
+120         for _, t := range gg.Triangles() {
+121             for _, p := range t.Points() {
+122                 r = math.Max(r, p.Norm())
+123             }
+124         }
+125         return center + r
+126     }
+127     pb := g.ToProtobuf()
+128     switch {
+129     case pb.GetSphere() != nil:
+130         return center + pb.GetSphere().GetRadiusMm()
+131     case pb.GetBox() != nil:
+132         d := pb.GetBox().GetDimsMm()
+133         return center + 0.5*r3.Vector{X: d.X, Y: d.Y, Z: d.Z}.Norm()
+134     case pb.GetCapsule() != nil:
+135         c := pb.GetCapsule()
+136         // half the length plus the radius holds whether length counts the end caps or not
+137         return center + c.GetLengthMm()/2 + c.GetRadiusMm()
+138     }
+139     return math.Inf(1)
+140 }
+141 
+
+referenceframe/model_reach_test.go --- Go
+ 1 package referenceframe
+ 2 
+ 3 import (
+ 4     "math"
+ 5     "math/rand"
+ 6     "testing"
+ 7 
+ 8     "github.com/golang/geo/r3"
+ 9     "go.viam.com/test"
+10 
+11     "go.viam.com/rdk/spatialmath"
+12     "go.viam.com/rdk/utils"
+13 )
+14 
+15 func TestJointReachHandBuilt(t *testing.T) {
+16     j1, err := NewRotationalFrame("j1", spatialmath.R4AA{RZ: 1}, Limit{Min: -math.Pi, Max: math.Pi})
+17     test.That(t, err, test.ShouldBeNil)
+18     l1, err := NewStaticFrame("l1", spatialmath.NewPoseFromPoint(r3.Vector{X: 300}))
+19     test.That(t, err, test.ShouldBeNil)
+20     j2, err := NewRotationalFrame("j2", spatialmath.R4AA{RY: 1}, Limit{Min: -math.Pi, Max: math.Pi})
+21     test.That(t, err, test.ShouldBeNil)
+22     box, err := spatialmath.NewBox(spatialmath.NewPoseFromPoint(r3.Vector{X: 100}), r3.Vector{X: 20, Y: 40, Z: 60}, "b")
+23     test.That(t, err, test.ShouldBeNil)
+24     l2, err := NewStaticFrameWithGeometry("l2", spatialmath.NewPoseFromPoint(r3.Vector{Z: 200}), box)
+25     test.That(t, err, test.ShouldBeNil)
+26     m, err := NewSerialModel("m", []Frame{j1, l1, j2, l2})
+27     test.That(t, err, test.ShouldBeNil)
+28 
+29     boxR := 0.5 * math.Sqrt(20*20+40*40+60*60)
+30     r2 := 200 + 100 + boxR
+31     r := m.JointReach()
+32     test.That(t, len(r), test.ShouldEqual, 2)
+33     test.That(t, r[1], test.ShouldAlmostEqual, r2, 1e-9)
+34     test.That(t, r[0], test.ShouldAlmostEqual, 300+r2, 1e-9)
+35 
+36     // prismatic joint is the -1 sentinel
+37     p, err := NewTranslationalFrameWithGeometry("p", r3.Vector{X: 1}, Limit{Min: 0, Max: 50}, box)
+38     test.That(t, err, test.ShouldBeNil)
+39     pm, err := NewSerialModel("pm", []Frame{p})
+40     test.That(t, err, test.ShouldBeNil)
+41     test.That(t, pm.JointReach(), test.ShouldResemble, []float64{-1})
+42 }
+43 
+44 // The bound must never be below the real displacement of any geometry point.
+45 func TestJointReachBoundsDisplacement(t *testing.T) {
+46     model, err := ParseModelXMLFile(utils.ResolveFile("referenceframe/testfiles/ur5e.urdf"), "", nil)
+47     test.That(t, err, test.ShouldBeNil)
+48     m, ok := model.(*SimpleModel)
+49     test.That(t, ok, test.ShouldBeTrue)
+50     reach := m.JointReach()
+51     test.That(t, len(reach), test.ShouldEqual, len(m.DoF()))
+52     t.Logf("ur5e JointReach: %v", reach)
+53 
+54     pts := func(q []Input) []r3.Vector {
+55         g, err := m.Geometries(q)
+56         test.That(t, err, test.ShouldBeNil)
+57         var out []r3.Vector
+58         for _, geom := range g.Geometries() {
+59             out = append(out, geom.Pose().Point())
+60             out = append(out, geom.ToPoints(5)...)
+61         }
+62         return out
+63     }
+64     rng := rand.New(rand.NewSource(1))
+65     limits := m.DoF()
+66     for n := 0; n < 200; n++ {
+67         q := make([]Input, len(limits))
+68         q2 := make([]Input, len(limits))
+69         bound := 0.0
+70         for i, l := range limits {
+71             lo, hi := l.Min, l.Max
+72             q[i] = lo + rng.Float64()*(hi-lo)
+73             step := (rng.Float64()*2 - 1) * 0.3 * math.Pow(10, -2*rng.Float64())
+74             q2[i] = math.Max(lo, math.Min(hi, q[i]+step))
+75             bound += math.Abs(q2[i]-q[i]) * reach[i]
+76         }
+77         a, b := pts(q), pts(q2)
+78         test.That(t, len(a), test.ShouldEqual, len(b))
+79         for i := range a {
+80             test.That(t, a[i].Sub(b[i]).Norm(), test.ShouldBeLessThanOrEqualTo, bound+1e-6)
+81         }
+82     }
+83 }
+84 
+
