@@ -180,6 +180,16 @@ can't error halfway.
 
 ## Phase 2: measure before changing anything
 
+> **Amendment (2026-12-12, found in the first Phase 2 attempt):** a problem's outcome depends on
+> which problems ran before it in the same process, because armplanning keeps an unexported
+> in-process roadmap registry (`roadmapRegistry`, motionplan/armplanning/roadmap.go) with no reset.
+> Measured on unchanged rdk: 3 of the 12 failing problems changed outcome between a full-family run
+> and a 12-problem set run, while two fresh processes per problem gave bit-identical results, and
+> 4 vs 14 cores gave identical results. So every research run (baselines, sets, full checks) uses
+> `run --isolate` (one process per plan). The non-isolated warm-cache runs from the first attempt
+> are kept only as evidence. `failing.set` is re-derived from the isolated baseline: the union of
+> the CI nightly's 12 and the isolated Mac baseline's failures.
+
 Run on the baseline rdk worktree (no changes), on the user's machine:
 
 1. `bin/mbm-run run --tier=full baseline-mac`, then `bin/mbm-score report baseline-mac`. This is
