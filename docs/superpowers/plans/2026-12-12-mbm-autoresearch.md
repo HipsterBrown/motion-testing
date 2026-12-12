@@ -187,8 +187,9 @@ Run on the baseline rdk worktree (no changes), on the user's machine:
    `bin/mbm-score diff baseline-mac baseline-mac-2`.
    - Every problem whose outcome differs between the two runs goes in `research/mbm/unstable.set`
      and is passed as `--unstable` to every later diff.
-   - Record the A/A `max` time-ratio row (median and p95) and path ratio. The loop's time and path
-     thresholds are the larger of the fixed values below and 1.5 x the A/A spread.
+   - Record the A/A `max` time-ratio row (median and p95) and path ratio. For each guardrail with
+     fixed limit L and A/A ratio a, the threshold is `1 + max(L - 1, 1.5 x |a - 1|)` (e.g. L = 1.10,
+     a = 1.08 gives 1.12).
    - If the A/A run alone breaches a threshold, stop and report: the loop would reject everything
      for noise.
 2. For each invalid plan: the min clearance (negative = penetration depth), which segment of the
@@ -217,19 +218,24 @@ for iteration in 1..:
      (runs use bin/mbm-run, rebuilt against the worktree; scoring uses bin/mbm-score)
      bin/mbm-score diff --unstable=research/mbm/unstable.set best it<N>-failing
      bin/mbm-score diff --unstable=research/mbm/unstable.set best it<N>-canary
-     Reject now if canary has any new failure, or if the failing.set fixed count did not go up
-     (unless the iteration is a pure speed-up).
+     Reject now if canary has any new failure, or if the failing.set fixed count (excluding
+     unstable.set) did not go up (unless the iteration is a pure speed-up). Before keeping, rerun
+     failing.set once (it<N>-failing-2); a problem counts as fixed only if it is ok in both runs.
+     Iteration 1 (candidate 0, diagnostic) skips the reject rule and always does step 5, so its
+     time cost is measured; it is then reverted regardless.
   5. Full check (only if 4 passed): bin/mbm-run run --tier=full it<N> (each family in its own
      process, as the nightly does); bin/mbm-score diff --unstable=... best it<N>, and
      bin/mbm-score diff --unstable=... baseline-mac it<N> for the cumulative caps.
   6. Keep if every guardrail holds and the objective improved; then commit in the worktree
      (message: the hypothesis and the measured effect) and set best = it<N>.
-     Otherwise git -C rdk-mbm-research checkout -- . (revert) and record why.
+     Otherwise revert in the worktree only: git -C /Users/nick.hehr/src/rdk-mbm-research
+     checkout -- . && git -C /Users/nick.hehr/src/rdk-mbm-research clean -fd; record why.
   7. Append one row to research/mbm/log.tsv and commit it.
 ```
 
 **Objective (higher is better, compared in this order):**
-1. Valid successes on all 700 problems at 60 s (`ok` outcomes after the re-check).
+1. Valid successes on all 700 problems at 60 s (`ok` outcomes after the re-check), not counting
+   problems in `unstable.set`.
 2. Fewer near misses (min clearance under 1 mm).
 3. Lower total median planning time across families.
 
@@ -237,14 +243,16 @@ for iteration in 1..:
 - Zero new failures: no problem that is `ok` in `best` may be `invalid`, `error` or `timeout`,
   except problems in `unstable.set`.
 - Per family, paired time ratio versus `best` (from `diff`'s `max` row): median at most 1.10 and
-  p95 at most 1.20, or 1.5 x the A/A spread if larger. Pure-speed iterations must not lower
+  p95 at most 1.20, widened by the A/A formula in Phase 2 step 1a. Pure-speed iterations must not lower
   success.
-- Per family, paired path ratio median at most 1.05 (or 1.5 x A/A spread).
+- Per family, paired path ratio median at most 1.05, widened by the same formula.
 - Cumulative caps versus `baseline-mac`, so small kept regressions can't compound: paired time
   ratio median at most 1.25, path ratio median at most 1.08.
 - rdk's `go test ./motionplan/...` passes.
 - No change to motion-testing's scoring, thresholds or problem data during the loop (the yardstick
-  stays fixed; harness bugs found mid-loop stop the loop and go to the human).
+  stays fixed; harness bugs found mid-loop stop the loop and go to the human). The one allowed
+  exception: a problem seen flipping outcome between two runs of the same rdk commit (A/A, a
+  failing.set rerun, or Phase 4) is appended to `unstable.set`, with a log.tsv row saying so.
 
 **Log row (`log.tsv` columns):** iteration, date, hypothesis, rdk commit (or "reverted"), files
 touched, failing.set fixed/total, canary new failures, full-set valid successes, invalid, near
