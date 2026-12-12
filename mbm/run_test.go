@@ -80,3 +80,51 @@ func TestRunKeepsExistingMeta(t *testing.T) {
 		t.Fatalf("meta overwritten: %s, %v", b, err)
 	}
 }
+
+func TestReadSet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.set")
+	body := "# header\n\ncage 90 # trailing\ntable_pick 1 7\n  bookshelf_tall   79  2  \n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadSet(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SetEntry{{"cage", 90, 1}, {"table_pick", 1, 7}, {"bookshelf_tall", 79, 2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for _, bad := range []string{"cage 1\nnope 2\n", "cage x\n", "cage 101\n", "cage 0\n", "cage\n", "cage 1 s\n"} {
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadSet(path); err == nil || !strings.Contains(err.Error(), "line ") {
+			t.Errorf("%q: err = %v, want line number", bad, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("cage 1\nnope 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSet(path); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("err = %v, want line 2", err)
+	}
+}
+
+func TestRunSet(t *testing.T) {
+	if testing.Short() {
+		t.Skip("plans real problems")
+	}
+	dir := t.TempDir()
+	entries := []SetEntry{{"table_pick", 1, 1}, {"table_pick", 2, 3}}
+	if err := RunSet(t.Context(), "set:test.set", entries, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	recs, meta, err := ReadResults(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 || recs[0].Problem != 1 || recs[1].Problem != 2 || recs[1].Seed != 3 || meta.Tier != "set:test.set" {
+		t.Fatalf("got %+v %+v", recs, meta)
+	}
+}

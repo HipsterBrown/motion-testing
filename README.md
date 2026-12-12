@@ -122,6 +122,7 @@ The `mbm` package plans the [MotionBenchMaker](https://github.com/KavrakiLab/mot
 ```bash
 go run ./cmd-mbm run --tier=pr mine             # problems 1-10 per family, 3 seeds (210 plans)
 go run ./cmd-mbm run --tier=full --family=cage mine  # all 100 problems of one family, 1 seed
+go run ./cmd-mbm run --set=research/mbm/failing.set mine  # only the listed "<family> <problem> [seed]" lines (not with --tier/--family)
 go run ./cmd-mbm report mine                    # per-family table
 go run ./cmd-mbm report baseline mine           # comparison; exits 1 on a full-tier regression
 go run ./cmd-mbm ompl-log mine                  # OMPL .log files for Planner Arena

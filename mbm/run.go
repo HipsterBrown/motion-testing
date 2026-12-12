@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,10 +59,79 @@ type Meta struct {
 	Started    string `json:"started"`
 }
 
+// SetEntry is one explicit plan to run: a problem and the seed to plan it with.
+type SetEntry struct {
+	Family        string
+	Problem, Seed int
+}
+
+// ReadSet reads a problem set file: one "<family> <problem> [seed]" per line, seed defaulting
+// to 1; blank lines and # comments are ignored. Errors name the line.
+func ReadSet(path string) ([]SetEntry, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []SetEntry
+	for i, line := range strings.Split(string(b), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		e := SetEntry{Family: f[0], Seed: 1}
+		var perr error
+		switch {
+		case !slices.Contains(Families, e.Family):
+			perr = fmt.Errorf("unknown family %q", e.Family)
+		case len(f) < 2 || len(f) > 3:
+			perr = errors.New("want <family> <problem> [seed]")
+		default:
+			if e.Problem, perr = strconv.Atoi(f[1]); perr == nil && (e.Problem < 1 || e.Problem > ProblemsPerFamily) {
+				perr = fmt.Errorf("problem %d out of range 1..%d", e.Problem, ProblemsPerFamily)
+			}
+			if perr == nil && len(f) == 3 {
+				e.Seed, perr = strconv.Atoi(f[2])
+			}
+		}
+		if perr != nil {
+			return nil, fmt.Errorf("%s line %d: %w", path, i+1, perr)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
 // Run plans problems 1..tier.Problems of each family with seeds 1..tier.Seeds and writes
 // <dir>/<family>.jsonl plus <dir>/meta.json. A family's file is replaced, not appended to.
 // ReadResults tolerates a truncated last line only as an error, so a killed run is visible.
 func Run(ctx context.Context, tier Tier, dir string, families []string, logger logging.Logger) error {
+	jobs := map[string][]SetEntry{}
+	for _, family := range families {
+		for id := 1; id <= tier.Problems; id++ {
+			for seed := 1; seed <= tier.Seeds; seed++ {
+				jobs[family] = append(jobs[family], SetEntry{family, id, seed})
+			}
+		}
+	}
+	return run(ctx, tier.Name, dir, families, jobs, logger)
+}
+
+// RunSet plans only the given entries, writing one <family>.jsonl per family that appears and
+// meta.json with Tier = name.
+func RunSet(ctx context.Context, name string, entries []SetEntry, dir string, logger logging.Logger) error {
+	jobs := map[string][]SetEntry{}
+	var families []string
+	for _, e := range entries {
+		if _, ok := jobs[e.Family]; !ok {
+			families = append(families, e.Family)
+		}
+		jobs[e.Family] = append(jobs[e.Family], e)
+	}
+	return run(ctx, name, dir, families, jobs, logger)
+}
+
+func run(ctx context.Context, name, dir string, families []string, jobs map[string][]SetEntry, logger logging.Logger) error {
 	if logger == nil {
 		logger = logging.NewBlankLogger("mbm")
 	}
@@ -69,7 +140,7 @@ func Run(ctx context.Context, tier Tier, dir string, families []string, logger l
 	}
 	// Keep the first process's meta (start time, host) when several per-family runs share dir.
 	if _, err := os.Stat(filepath.Join(dir, "meta.json")); errors.Is(err, os.ErrNotExist) {
-		if err := writeMeta(dir, newMeta(ctx, tier.Name)); err != nil {
+		if err := writeMeta(dir, newMeta(ctx, name)); err != nil {
 			return err
 		}
 	} else if err != nil {
@@ -81,7 +152,7 @@ func Run(ctx context.Context, tier Tier, dir string, families []string, logger l
 	}
 	for _, family := range families {
 		armplanning.ClearSeedCache()
-		if err := runFamily(ctx, tier, filepath.Join(dir, family+".jsonl"), family, logger); err != nil {
+		if err := runFamily(ctx, jobs[family], filepath.Join(dir, family+".jsonl"), logger); err != nil {
 			return err
 		}
 	}
@@ -90,24 +161,22 @@ func Run(ctx context.Context, tier Tier, dir string, families []string, logger l
 
 // runFamily writes each record as soon as it is planned, so a job killed mid-family (CI time
 // limits) keeps everything planned so far.
-func runFamily(ctx context.Context, tier Tier, path, family string, logger logging.Logger) (err error) {
+func runFamily(ctx context.Context, jobs []SetEntry, path string, logger logging.Logger) (err error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	enc := json.NewEncoder(f) // unbuffered: each Encode is one write to the file
-	for id := 1; id <= tier.Problems; id++ {
-		p, err := Load(family, id)
+	for _, j := range jobs {
+		p, err := Load(j.Family, j.Problem)
 		if err != nil {
 			return err
 		}
-		for seed := 1; seed <= tier.Seeds; seed++ {
-			rec := planOne(ctx, p, seed, logger)
-			logger.Infof("%s %d seed %d: %s in %.3fs", family, id, seed, rec.Outcome, rec.TimeS)
-			if err := enc.Encode(rec); err != nil {
-				return err
-			}
+		rec := planOne(ctx, p, j.Seed, logger)
+		logger.Infof("%s %d seed %d: %s in %.3fs", j.Family, j.Problem, j.Seed, rec.Outcome, rec.TimeS)
+		if err := enc.Encode(rec); err != nil {
+			return err
 		}
 	}
 	return nil

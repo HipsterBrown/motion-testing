@@ -1,8 +1,12 @@
 // Command cmd-mbm runs and reports the MotionBenchMaker benchmark.
 //
 //	cmd-mbm run [--tier=pr|full] [--family=F] [-v] <name>   plan into results/mbm/<name>
+//	cmd-mbm run --set=<file> [-v] <name>                    plan only the problems listed in file
 //	cmd-mbm report <name> [<modified>]                      markdown to stdout and results/mbm/<last>/mbm.md
 //	cmd-mbm ompl-log <name>                                 results/mbm/<name>/ompl/<family>.log
+//
+// A set file has one "<family> <problem> [seed]" per line (seed defaults to 1), # starts a comment.
+// --set cannot be combined with --tier or --family.
 //
 // report exits 1 when a full-tier comparison flags a regression; pr-tier flags are informational.
 package main
@@ -36,6 +40,7 @@ func realMain() error {
 	fset := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	tierName := fset.String("tier", "pr", "pr or full")
 	family := fset.String("family", "", "run only this family")
+	setFile := fset.String("set", "", "run only the problems in this file")
 	verbose := fset.Bool("v", false, "log every plan")
 	if err := fset.Parse(os.Args[2:]); err != nil {
 		return err
@@ -47,6 +52,20 @@ func realMain() error {
 		if len(args) != 1 {
 			return fmt.Errorf("run needs a name")
 		}
+		var logger logging.Logger
+		if *verbose {
+			logger = logging.NewLogger("mbm")
+		}
+		if *setFile != "" {
+			if *family != "" || *tierName != "pr" {
+				return fmt.Errorf("--set cannot be combined with --tier or --family")
+			}
+			entries, err := mbm.ReadSet(*setFile)
+			if err != nil {
+				return err
+			}
+			return mbm.RunSet(ctx, "set:"+filepath.Base(*setFile), entries, resultsDir(args[0]), logger)
+		}
 		tier, ok := mbm.Tiers[*tierName]
 		if !ok {
 			return fmt.Errorf("unknown tier %q", *tierName)
@@ -54,10 +73,6 @@ func realMain() error {
 		families := mbm.Families
 		if *family != "" {
 			families = []string{*family}
-		}
-		var logger logging.Logger
-		if *verbose {
-			logger = logging.NewLogger("mbm")
 		}
 		return mbm.Run(ctx, tier, resultsDir(args[0]), families, logger)
 

@@ -1,0 +1,13 @@
+# Failing plans from MBM nightly run 48910050206 (rdk main@1fff4d79). See docs/superpowers/plans/2026-12-12-mbm-autoresearch.md.
+table_under_pick 82 1 # invalid
+table_under_pick 86 1 # invalid
+bookshelf_small 44 1 # invalid
+bookshelf_small 88 1 # invalid
+bookshelf_small 93 1 # invalid
+bookshelf_tall 1 1 # error
+bookshelf_tall 79 1 # invalid
+bookshelf_tall 89 1 # invalid
+bookshelf_thin 52 1 # timeout
+bookshelf_thin 79 1 # invalid
+bookshelf_thin 89 1 # invalid
+cage 90 1 # invalid
