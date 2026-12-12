@@ -80,3 +80,13 @@
 - Rejected on time only: canary median up to 1.33x, p95 up to 2.51x. Confound: rdk derives the skip
   cushion and the smoothing close-waypoint threshold as 10x the buffer, so both jumped to 10 mm.
 - Next (iteration 7): same 1 mm buffer, cushion fixed at 5 mm, smoothing threshold back to 0.1 mm.
+
+## Iteration 7 full run and rdk tests (pending decision)
+
+- Full run: 700/700 valid (baseline 693), no new failures, near misses 262 -> 10; time median 1.09-1.17x,
+  p95 1.51-1.88x except box 2.029x (limit 2.0); path unchanged; wall time +4%.
+- rdk `go test -p 1 ./motionplan/...`: `TestLinearConstraintGoalInNonWorldFrame/static_frame` fails
+  ("linear with cbirrt not allowed and no direct solutions found", subgoal 5 of a linear move of an xArm6
+  on a carriage). It passes with the buffer back at 1e-8 (iteration 5's changes kept), so the 1 mm
+  default buffer causes it: a global margin rejects legitimate motions that pass within 1 mm of
+  something. Candidate follow-up: apply the margin only to robot-vs-world-obstacle pairs.
