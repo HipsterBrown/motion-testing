@@ -30,13 +30,15 @@ type FamilyDiff struct {
 	TimeMedian, TimeP95, PathMedian float64
 }
 
-// DiffResult is a baseline-vs-candidate comparison. Unstable counts every compared pair in the
-// unstable set; those pairs are left out of Fixed and NewFailures (and of the statistics).
+// DiffResult is a baseline-vs-candidate comparison. Unstable counts the compared pairs in the
+// unstable set whose label would have been fixed or new failure: the flips that were suppressed.
+// Those pairs are left out of Fixed and NewFailures (and of the statistics). NearMisses counts
+// the non-unstable pairs whose candidate plan is ok but within NearMissMm of an obstacle.
 type DiffResult struct {
 	Pairs                                      []DiffPair
 	Families                                   []FamilyDiff
 	Fixed, NewFailures, StillFailing, Unstable int
-	OnlyBase, OnlyCand                         int
+	OnlyBase, OnlyCand, NearMisses             int
 	MaxTimeMedian, MaxTimeP95, MaxPathMedian   float64 // NaN when no family has data
 }
 
@@ -93,9 +95,14 @@ func Diff(base, cand []Scored, unstable []SetEntry) DiffResult {
 				p.PathRatio = c.JointLength / b.JointLength
 			}
 		}
+		if !p.Unstable && c.NearMiss() {
+			r.NearMisses++
+		}
 		switch {
 		case p.Unstable:
-			r.Unstable++
+			if p.Label == "fixed" || p.Label == "new failure" {
+				r.Unstable++
+			}
 		case p.Label == "fixed":
 			r.Fixed++
 		case p.Label == "new failure":
@@ -181,6 +188,9 @@ func (r DiffResult) Format(verbose bool) string {
 		if !math.IsNaN(p.PathRatio) {
 			fmt.Fprintf(&b, ", path x%.3f", p.PathRatio)
 		}
+		if !math.IsNaN(p.Base.MinClearanceMm) && !math.IsNaN(p.Cand.MinClearanceMm) {
+			fmt.Fprintf(&b, ", clearance %.2f → %.2f mm", p.Base.MinClearanceMm, p.Cand.MinClearanceMm)
+		}
 		b.WriteString("\n")
 	}
 	b.WriteString("\n| Family | Pairs | Time ratio median | Time ratio p95 | Path ratio median |\n| --- | ---: | ---: | ---: | ---: |\n")
@@ -192,9 +202,10 @@ func (r DiffResult) Format(verbose bool) string {
 	}
 	fmt.Fprintf(&b, "| max | %d | %s | %s | %s |\n\n", total,
 		ratioStr(r.MaxTimeMedian, "%.3f"), ratioStr(r.MaxTimeP95, "%.3f"), ratioStr(r.MaxPathMedian, "%.3f"))
-	fmt.Fprintf(&b, "SUMMARY fixed=%d new_failures=%d still_failing=%d unstable=%d max_time_median=%s max_time_p95=%s max_path_median=%s\n",
+	fmt.Fprintf(&b, "SUMMARY fixed=%d new_failures=%d still_failing=%d unstable=%d "+
+		"max_time_median=%s max_time_p95=%s max_path_median=%s near_misses=%d\n",
 		r.Fixed, r.NewFailures, r.StillFailing, r.Unstable,
-		nanStr(r.MaxTimeMedian), nanStr(r.MaxTimeP95), nanStr(r.MaxPathMedian))
+		nanStr(r.MaxTimeMedian), nanStr(r.MaxTimeP95), nanStr(r.MaxPathMedian), r.NearMisses)
 	return b.String()
 }
 

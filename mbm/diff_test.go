@@ -7,7 +7,8 @@ import (
 )
 
 func sc(family string, problem, seed int, outcome string, timeS, joint float64) Scored {
-	return Scored{Record: Record{Family: family, Problem: problem, Seed: seed, Outcome: outcome, TimeS: timeS}, JointLength: joint}
+	r := Record{Family: family, Problem: problem, Seed: seed, Outcome: outcome, TimeS: timeS}
+	return Scored{Record: r, JointLength: joint, MinClearanceMm: math.NaN()}
 }
 
 func labels(r DiffResult) map[int]string {
@@ -60,6 +61,58 @@ func TestDiffUnstable(t *testing.T) {
 	}
 	if !strings.Contains(out, "SUMMARY fixed=0 new_failures=0 still_failing=0 unstable=2 ") {
 		t.Errorf("summary:\n%s", out)
+	}
+}
+
+// Unstable counts only suppressed flips; an unstable pair that did not flip is not counted.
+func TestDiffUnstableCountsOnlySuppressedFlips(t *testing.T) {
+	base := []Scored{sc("cage", 1, 1, "ok", 1, 1), sc("cage", 2, 1, "error", 1, 0), sc("cage", 3, 1, "ok", 1, 1)}
+	cand := []Scored{sc("cage", 1, 1, "ok", 1, 1), sc("cage", 2, 1, "error", 1, 0), sc("cage", 3, 1, "error", 1, 0)}
+	r := Diff(base, cand, []SetEntry{{"cage", 1, 1}, {"cage", 2, 1}, {"cage", 3, 1}})
+	if r.Unstable != 1 || r.StillFailing != 1 {
+		t.Errorf("unstable=%d still_failing=%d, want 1 and 1", r.Unstable, r.StillFailing)
+	}
+}
+
+func clr(s Scored, mm float64) Scored {
+	s.MinClearanceMm = mm
+	return s
+}
+
+func TestDiffNearMissesAndClearance(t *testing.T) {
+	base := []Scored{
+		clr(sc("cage", 1, 1, "ok", 1, 1), 5), clr(sc("cage", 2, 1, "ok", 1, 1), 5),
+		clr(sc("cage", 3, 1, "ok", 1, 1), 5), clr(sc("cage", 4, 1, "ok", 1, 1), 5),
+		sc("cage", 5, 1, "error", 1, 0),
+	}
+	cand := []Scored{
+		clr(sc("cage", 1, 1, "ok", 1, 1), 0.5),       // near miss
+		clr(sc("cage", 2, 1, "ok", 1, 1), 3),         // fine
+		clr(sc("cage", 3, 1, "ok", 1, 1), 0.2),       // near miss but unstable: not counted
+		clr(sc("cage", 4, 1, "invalid", 1, 1), -0.3), // not ok: not a near miss
+		clr(sc("cage", 5, 1, "ok", 1, 1), 0.1),       // base has no path: near miss, no clearance pair
+	}
+	r := Diff(base, cand, []SetEntry{{"cage", 3, 1}})
+	if r.NearMisses != 2 {
+		t.Errorf("near misses = %d, want 2", r.NearMisses)
+	}
+	out := r.Format(true)
+	if !strings.Contains(out, "clearance 5.00 → 0.50 mm") || !strings.Contains(out, "clearance 5.00 → -0.30 mm") {
+		t.Errorf("clearance missing:\n%s", out)
+	}
+	if strings.Contains(out, "cage 5 seed 1: error → ok, fixed, clearance") {
+		t.Errorf("clearance printed without a base path:\n%s", out)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(out), "near_misses=2") {
+		t.Errorf("summary:\n%s", out)
+	}
+}
+
+func TestDiffMaxRowSumsPairs(t *testing.T) {
+	base := []Scored{sc("cage", 1, 1, "ok", 1, 1), sc("cage", 2, 1, "ok", 1, 1), sc("box", 1, 1, "ok", 1, 1)}
+	out := Diff(base, base, nil).Format(false)
+	if !strings.Contains(out, "| max | 3 |") {
+		t.Errorf("max row:\n%s", out)
 	}
 }
 

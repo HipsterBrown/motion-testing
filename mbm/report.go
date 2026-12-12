@@ -2,6 +2,7 @@ package mbm
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/montanaflynn/stats"
@@ -16,6 +17,8 @@ type FamilySummary struct {
 	MeanOkS, MedianOkS, P95OkS    float64
 	JointLength, EELengthMm       float64 // medians
 	Smoothness                    float64 // median
+	MedianClearanceMm             float64 // median min clearance over ok plans; NaN when none
+	NearMisses                    int     // ok plans with clearance under NearMissMm
 }
 
 // Summarize groups scored plans by family, in Families order.
@@ -35,10 +38,17 @@ func Summarize(scored []Scored) []FamilySummary {
 
 func summarize(family string, plans []Scored) FamilySummary {
 	s := FamilySummary{Family: family, Plans: len(plans)}
-	var times, joint, ee, smooth stats.Float64Data
+	var err error
+	var times, joint, ee, smooth, clearances stats.Float64Data
 	for _, p := range plans {
 		if p.Outcome == "invalid" {
 			s.Invalid++
+		}
+		if p.Outcome == "ok" && !math.IsNaN(p.MinClearanceMm) && !math.IsInf(p.MinClearanceMm, 0) {
+			clearances = append(clearances, p.MinClearanceMm)
+		}
+		if p.NearMiss() {
+			s.NearMisses++
 		}
 		if p.SucceededWithin(1) {
 			s.Success1++
@@ -63,13 +73,16 @@ func summarize(family string, plans []Scored) FamilySummary {
 	s.JointLength, _ = stats.Median(joint)
 	s.EELengthMm, _ = stats.Median(ee)
 	s.Smoothness, _ = stats.Median(smooth)
+	if s.MedianClearanceMm, err = stats.Median(clearances); err != nil {
+		s.MedianClearanceMm = math.NaN()
+	}
 	return s
 }
 
 const tableHeader = "| Family | Plans | Success @1s | @5s | @60s " +
 	"| Median time (ms) | p95 time (ms) | Mean time (ms) " +
-	"| Joint length (rad) | EE length (mm) | Smoothness | Invalid |\n" +
-	"| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+	"| Joint length (rad) | EE length (mm) | Smoothness | Invalid | Median clearance (mm) | Near misses |\n" +
+	"| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
 
 // Markdown renders one run's summaries.
 func Markdown(meta Meta, sums []FamilySummary) string {
@@ -77,13 +90,15 @@ func Markdown(meta Meta, sums []FamilySummary) string {
 	fmt.Fprintf(&b, "## MotionBenchMaker (Panda), tier `%s`\n\n", meta.Tier)
 	fmt.Fprintf(&b, "rdk %s · motion-testing %s · %s, %d cores (GOMAXPROCS %d) · started %s\n\n",
 		meta.RDK, meta.SHA, meta.CPU, meta.Cores, meta.GoMaxProcs, meta.Started)
-	b.WriteString("Times and path metrics are over successful plans. Problems in a family run in a fixed order in one process, " +
+	b.WriteString("Times and path metrics are over successful plans; a near miss is an ok plan that gets within 1 mm of an obstacle. " +
+		"Problems in a family run in a fixed order in one process, " +
 		"so armplanning's in-process roadmap is warm after the first problem; MBM and VAMP numbers are cold per problem.\n\n")
 	b.WriteString(tableHeader)
 	for _, s := range sums {
-		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %.1f | %.1f | %.1f | %.2f | %.0f | %.3f | %d |\n",
+		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %.1f | %.1f | %.1f | %.2f | %.0f | %.3f | %d | %s | %d |\n",
 			s.Family, s.Plans, pct(s.Success1), pct(s.Success5), pct(s.Success60),
-			s.MedianOkS*1000, s.P95OkS*1000, s.MeanOkS*1000, s.JointLength, s.EELengthMm, s.Smoothness, s.Invalid)
+			s.MedianOkS*1000, s.P95OkS*1000, s.MeanOkS*1000, s.JointLength, s.EELengthMm, s.Smoothness, s.Invalid,
+			ratioStr(s.MedianClearanceMm, "%.2f"), s.NearMisses)
 	}
 	return b.String()
 }
