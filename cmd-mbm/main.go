@@ -3,10 +3,15 @@
 //	cmd-mbm run [--tier=pr|full] [--family=F] [-v] <name>   plan into results/mbm/<name>
 //	cmd-mbm run --set=<file> [-v] <name>                    plan only the problems listed in file
 //	cmd-mbm report <name> [<modified>]                      markdown to stdout and results/mbm/<last>/mbm.md
+//	cmd-mbm diff [--unstable=<file>] [-v] <baseline> <candidate>   per-problem comparison; exits 1 on a new failure
 //	cmd-mbm ompl-log <name>                                 results/mbm/<name>/ompl/<family>.log
 //
 // A set file has one "<family> <problem> [seed]" per line (seed defaults to 1), # starts a comment.
 // --set cannot be combined with --tier or --family.
+//
+// A <name> without a slash means results/mbm/<name>; with a slash it is used as the directory path.
+// diff pairs plans by family, problem and seed, and lists changed ones (all with -v); pairs in
+// --unstable (a set file) are listed but not counted as fixed or new failures. Its last line is SUMMARY.
 //
 // report exits 1 when a full-tier comparison flags a regression; pr-tier flags are informational.
 package main
@@ -17,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.viam.com/rdk/logging"
 
@@ -30,17 +36,23 @@ func main() {
 	}
 }
 
-func resultsDir(name string) string { return filepath.Join("results", "mbm", name) }
+func resultsDir(name string) string {
+	if strings.Contains(name, "/") {
+		return name
+	}
+	return filepath.Join("results", "mbm", name)
+}
 
 func realMain() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: cmd-mbm run, report or ompl-log, see the package doc")
+		return fmt.Errorf("usage: cmd-mbm run, report, diff or ompl-log, see the package doc")
 	}
 	ctx := context.Background()
 	fset := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	tierName := fset.String("tier", "pr", "pr or full")
 	family := fset.String("family", "", "run only this family")
 	setFile := fset.String("set", "", "run only the problems in this file")
+	unstableFile := fset.String("unstable", "", "diff: set file of unstable problems")
 	verbose := fset.Bool("v", false, "log every plan")
 	if err := fset.Parse(os.Args[2:]); err != nil {
 		return err
@@ -105,10 +117,40 @@ func realMain() error {
 		if _, err := os.Stdout.WriteString(md); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(resultsDir(args[len(args)-1]), "mbm.md"), []byte(md), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(resultsDir(args[len(args)-1]), "mbm.md"), []byte(md), 0o600); err != nil { //nolint:gosec // CLI path
 			return err
 		}
 		if regressed {
+			os.Exit(1)
+		}
+		return nil
+
+	case "diff":
+		if len(args) != 2 {
+			return fmt.Errorf("diff needs a baseline and a candidate")
+		}
+		var unstable []mbm.SetEntry
+		if *unstableFile != "" {
+			var err error
+			if unstable, err = mbm.ReadSet(*unstableFile); err != nil {
+				return err
+			}
+		}
+		var both [2][]mbm.Scored
+		for i, name := range args {
+			recs, _, err := mbm.ReadResults(resultsDir(name))
+			if err != nil {
+				return err
+			}
+			if both[i], err = mbm.Score(ctx, recs, nil); err != nil {
+				return err
+			}
+		}
+		res := mbm.Diff(both[0], both[1], unstable)
+		if _, err := os.Stdout.WriteString(res.Format(*verbose)); err != nil {
+			return err
+		}
+		if res.Regressed() {
 			os.Exit(1)
 		}
 		return nil
@@ -126,11 +168,11 @@ func realMain() error {
 			return err
 		}
 		dir := filepath.Join(resultsDir(args[0]), "ompl")
-		if err := os.MkdirAll(dir, 0o750); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil { //nolint:gosec // CLI path
 			return err
 		}
 		for _, s := range mbm.Summarize(scored) {
-			f, err := os.Create(filepath.Join(dir, s.Family+".log"))
+			f, err := os.Create(filepath.Join(dir, s.Family+".log")) //nolint:gosec // CLI path
 			if err != nil {
 				return err
 			}

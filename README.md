@@ -125,6 +125,7 @@ go run ./cmd-mbm run --tier=full --family=cage mine  # all 100 problems of one f
 go run ./cmd-mbm run --set=research/mbm/failing.set mine  # only the listed "<family> <problem> [seed]" lines (not with --tier/--family)
 go run ./cmd-mbm report mine                    # per-family table
 go run ./cmd-mbm report baseline mine           # comparison; exits 1 on a full-tier regression
+go run ./cmd-mbm diff [--unstable=f.set] baseline mine  # per-problem fixed/new-failure list + paired time/path ratios, SUMMARY line; exits 1 on a new failure (names, or paths containing a slash)
 go run ./cmd-mbm ompl-log mine                  # OMPL .log files for Planner Arena
 ```
 
