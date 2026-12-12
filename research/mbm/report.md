@@ -4,7 +4,7 @@
 
 - rdk change: `hipsterbrown/rdk` branch `mbm-research`, commit `b6cc0f46d`, on top of `1fff4d799` (viamrobotics/rdk main).
 - Harness: `HipsterBrown/motion-testing` branch `mbm-autoresearch`. The iteration log is in `research/mbm/log.tsv`; the notes are in `research/mbm/findings.md`.
-- Measured on an Apple M4 Pro (14 cores). Every problem ran in its own process (`run --isolate`). A cross-CPU check on a GitHub runner is still to do.
+- Measured on an Apple M4 Pro (14 cores), with every problem in its own process (`run --isolate`). Cross-checked on a GitHub Ubuntu runner (AMD EPYC, 4 cores), in compare workflow run 49027958006.
 
 ## The problem
 
@@ -73,6 +73,25 @@ Worst-family paired time ratio against the baseline, over three full runs:
 - Wall time for all 700 problems went from 1376 s to 1435–1516 s (+4–10%).
 - The original time limits were 1.10 (median) and 1.20 (p95). The user raised them to 1.20 and 2.0, and then raised the p95 to 2.1.
 
+## Cross-CPU check (GitHub runner)
+
+This was run with the compare workflow on the `pr` tier: problems 1–10 of each family, seeds 1–3, 210 plans. The two passes used rdk `1fff4d79` and `mbm-research` (`b6cc0f46`). The planner ran warm in one process, not isolated.
+
+| | Result |
+|---|---|
+| Valid plans | 209 → 210; bookshelf_tall 2 seed 3 went from timeout to ok |
+| New failures | 0 |
+| Near misses after | 2 |
+| Worst-family time ratio | median 1.316 (table_under_pick); p95 4.530 (cage) |
+| Worst-family path ratio | 1.009 |
+
+- The median slowdown is in line with the Mac results: 1.04–1.32× per family.
+- The p95 here is close to the per-family maximum, because each family has only 30 pairs. The high values come from a few individual problems:
+  - bookshelf_small 9 seed 1 went from 0.93 to 8.55 s. On the Mac, seed 1 of the same problem went from 0.44 to 3.75 s, so this slowdown is real and reproducible.
+  - Three cage plans went from about 2–4 s to 10–20 s.
+  - Other problems got faster. For example, on the Mac bookshelf_small 6 went from 16.4 to 5.2 s.
+- The 12 CI-nightly failures are not in the `pr` tier, so this run does not test them. A full-tier compare would.
+
 ## What was tried and rejected
 
 | Iteration | Idea | Outcome |
@@ -93,4 +112,4 @@ Worst-family paired time ratio against the baseline, over three full runs:
 - **Starting inside the margin.** A pair that starts between the buffer and 1 mm stays at the plain buffer for the whole motion, even after it has moved well clear. A tighter rule would use the smaller of the margin and the starting distance. No benchmark problem starts that close, so this path is untested here beyond unit tests.
 - **It is a margin, not a proof.** The clearance skip and the interpolation step are still not sound. The 1 mm margin and the 5 mm cushion absorb their error on this benchmark, and 10 plans still pass within 1 mm. A future geometry or arm with larger distal motion per step could still graze.
 - **No validation of the returned plan in rdk.** rdk has no separate 0 mm validation of the returned plan; validity here was judged by the harness's exact checker.
-- **Only measured on one CPU.** Timing and outcomes were measured on one Mac. Planning outcomes differ by CPU (9 of the 12 CI failures pass here), so the CI cross-check matters before drawing conclusions.
+- **Limited CPU coverage.** The full measurements are from one Mac. The runner check covers only the 210-plan `pr` tier, and it shows a heavier tail: a few problems take 4–9× longer. Planning outcomes also differ by CPU (9 of the 12 CI failures pass on the Mac). A full-tier run on CI would close both gaps.
