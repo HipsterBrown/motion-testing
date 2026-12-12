@@ -26,8 +26,11 @@ type Scored struct {
 	EELengthMm  float64 // end-effector travel along the densified path
 	Smoothness  float64 // OMPL's definition, over the waypoints
 	Collision   string  // first re-check violation, if any
-	// MinClearanceMm is the smallest distance (mm, negative = penetration) between any arm
-	// geometry and any obstacle along the densified path. NaN when the plan has no path.
+	// MinClearanceMm is the smallest distance (mm) between any arm geometry and any obstacle
+	// along the densified path, computed at triangle level. A value above 0 is a true distance.
+	// A value of 0 or below means touching or colliding and carries no depth: rdk returns 0 from
+	// its box-contains-vertex shortcut and -1 as a sentinel for intersecting triangles.
+	// NaN when the plan has no path.
 	MinClearanceMm float64
 }
 
@@ -73,7 +76,9 @@ func Score(ctx context.Context, recs []Record, logger logging.Logger) ([]Scored,
 		}
 		ok, violation := c.pathClear(ctx, r.Waypoints)
 		dense := densify(r.Waypoints)
-		s.MinClearanceMm = c.minClearance(ctx, r.Waypoints)
+		if s.MinClearanceMm, err = c.minClearance(ctx, r.Waypoints, runtime.GOMAXPROCS(0)); err != nil {
+			return nil, fmt.Errorf("%s: clearance: %w", key, err)
+		}
 		if !ok {
 			s.Outcome = "invalid"
 			s.Collision = violation
@@ -98,42 +103,94 @@ func Score(ctx context.Context, recs []Record, logger logging.Logger) ([]Scored,
 
 // checker re-checks configurations against one problem's obstacles with a 0 mm buffer.
 type checker struct {
-	c         *motionplan.ConstraintChecker
-	fs        *referenceframe.FrameSystem
-	obstacles []spatialmath.Geometry
-	obsRadius []float64          // bounding radius of each obstacle about its pose origin
-	allowed   map[[2]string]bool // label pairs, both orders
-	armRadius map[string]float64 // bounding radius of each arm geometry about its pose origin
+	c          *motionplan.ConstraintChecker
+	fs         *referenceframe.FrameSystem
+	obstacles  []spatialmath.Geometry
+	obsRadius  []float64                 // bounding radius of each obstacle about its pose origin
+	obsTris    [][]*spatialmath.Triangle // each obstacle's triangles in the world frame; nil if unsupported
+	otriCenter [][]r3.Vector             // per obstacle triangle: bounding sphere centre and radius
+	otriRadius [][]float64
+	allowed    map[[2]string]bool                 // label pairs, both orders
+	armRadius  map[string]float64                 // bounding radius of each arm geometry about its pose origin
+	armTris    map[string][]*spatialmath.Triangle // each arm mesh's triangles in its own frame
 }
 
-// boxSampleMm is the surface sampling used to bound a box.
-const boxSampleMm = 5
-
-// boundingRadius is the largest distance of any vertex of g from its pose origin, or +Inf for
-// geometry types it cannot bound. It is the same in every pose, so it is computed once.
+// boundingRadius is the largest distance of any point of g from its pose origin, or +Inf for
+// geometry types it does not know (which disables pruning for them). It is the same in every
+// pose, so it is computed once. Obstacles are boxes and cylinders (see primitive) and the arm
+// geometries are URDF collision meshes; nothing else is bounded.
 func boundingRadius(g spatialmath.Geometry) float64 {
-	var pts []r3.Vector
 	switch m := g.(type) {
 	case *spatialmath.Cylinder:
 		return boundingRadius(m.ToMesh())
 	case *spatialmath.Mesh:
-		for _, t := range m.Triangles() { // mesh triangles are in the mesh's own frame
-			pts = append(pts, t.Points()...)
-		}
-	default:
-		// A box: its surface samples at boxSampleMm reach every face to within that spacing.
-		origin := g.Pose().Point()
 		var r float64
-		for _, p := range g.ToPoints(boxSampleMm) {
-			r = math.Max(r, p.Sub(origin).Norm())
+		for _, t := range m.Triangles() { // mesh triangles are in the mesh's own frame
+			for _, p := range t.Points() {
+				r = math.Max(r, p.Norm())
+			}
 		}
-		return r + math.Sqrt(3)*boxSampleMm
+		return r
 	}
-	var r float64
-	for _, p := range pts {
-		r = math.Max(r, p.Norm())
+	if d := g.ToProtobuf().GetBox().GetDimsMm(); d != nil { // a box: half its diagonal
+		return 0.5 * r3.Vector{X: d.X, Y: d.Y, Z: d.Z}.Norm()
 	}
-	return r
+	return math.Inf(1)
+}
+
+// worldTriangles returns an obstacle as triangles in the world frame: the 12 triangles of a box,
+// or a cylinder's tessellation. It returns nil for any other geometry.
+func worldTriangles(o spatialmath.Geometry) []*spatialmath.Triangle {
+	pose := o.Pose()
+	var tris []*spatialmath.Triangle
+	add := func(a, b, c r3.Vector) {
+		w := func(p r3.Vector) r3.Vector { return spatialmath.TransformPointByPose(pose, p) }
+		tris = append(tris, spatialmath.NewTriangle(w(a), w(b), w(c)))
+	}
+	if cyl, ok := o.(*spatialmath.Cylinder); ok {
+		for _, t := range cyl.ToMesh().Triangles() { // local triangles; the mesh's pose is the cylinder's
+			pts := t.Points()
+			add(pts[0], pts[1], pts[2])
+		}
+		return tris
+	}
+	d := o.ToProtobuf().GetBox().GetDimsMm()
+	if d == nil {
+		return nil
+	}
+	h := [3]float64{d.X / 2, d.Y / 2, d.Z / 2}
+	// Each of the 6 faces is a quad over corners (+-u, +-v) at +-h on the third axis.
+	for axis := range 3 {
+		u, v := (axis+1)%3, (axis+2)%3
+		for _, sign := range []float64{-1, 1} {
+			corner := func(su, sv float64) r3.Vector {
+				var c [3]float64
+				c[axis], c[u], c[v] = sign*h[axis], su*h[u], sv*h[v]
+				return r3.Vector{X: c[0], Y: c[1], Z: c[2]}
+			}
+			add(corner(-1, -1), corner(1, -1), corner(1, 1))
+			add(corner(-1, -1), corner(1, 1), corner(-1, 1))
+		}
+	}
+	return tris
+}
+
+// addObstacle records o with its bounding radius and world-frame triangles for exact distances.
+func (c *checker) addObstacle(o spatialmath.Geometry) {
+	c.obstacles = append(c.obstacles, o)
+	c.obsRadius = append(c.obsRadius, boundingRadius(o))
+	tris := worldTriangles(o)
+	c.obsTris = append(c.obsTris, tris)
+	var centers []r3.Vector
+	var radii []float64
+	for _, t := range tris {
+		pts := t.Points()
+		center := pts[0].Add(pts[1]).Add(pts[2]).Mul(1.0 / 3)
+		centers = append(centers, center)
+		radii = append(radii, max(pts[0].Sub(center).Norm(), pts[1].Sub(center).Norm(), pts[2].Sub(center).Norm()))
+	}
+	c.otriCenter = append(c.otriCenter, centers)
+	c.otriRadius = append(c.otriRadius, radii)
 }
 
 func newChecker(p *Problem, logger logging.Logger) (*checker, error) {
@@ -170,13 +227,19 @@ func newChecker(p *Problem, logger logging.Logger) (*checker, error) {
 		allowed[[2]string{a.Frame1, a.Frame2}] = true
 		allowed[[2]string{a.Frame2, a.Frame1}] = true
 	}
-	ck := &checker{c: c, fs: p.FS, obstacles: p.Obstacles, allowed: allowed, armRadius: map[string]float64{}}
+	ck := &checker{
+		c: c, fs: p.FS, allowed: allowed,
+		armRadius: map[string]float64{}, armTris: map[string][]*spatialmath.Triangle{},
+	}
 	for _, o := range p.Obstacles {
-		ck.obsRadius = append(ck.obsRadius, boundingRadius(o))
+		ck.addObstacle(o)
 	}
 	for _, gif := range geoms {
 		for _, g := range gif.Geometries() {
 			ck.armRadius[g.Label()] = boundingRadius(g)
+			if m, ok := g.(*spatialmath.Mesh); ok {
+				ck.armTris[g.Label()] = m.Triangles()
+			}
 		}
 	}
 	return ck, nil
@@ -192,23 +255,30 @@ func (c *checker) check(ctx context.Context, q []float64) error {
 	return err
 }
 
-// stateClearance is the smallest exact distance (mm, negative = penetration) between an arm
-// geometry and an obstacle at configuration q, skipping pairs the problem allows to collide.
-// It does not use the constraint checker, whose distance is only a lower bound.
-func (c *checker) stateClearance(q []float64) float64 { return c.clearanceBelow(q, math.Inf(1)) }
-
-// clearanceBelow is min(stateClearance(q), bound). Pairs whose bounding spheres are already
-// farther apart than bound cannot lower the result and skip the exact mesh distance.
-func (c *checker) clearanceBelow(q []float64, bound float64) float64 {
+// clearanceBelow is min(bound, the smallest distance (mm) between an arm geometry and an obstacle
+// at configuration q), skipping pairs the problem allows to collide; see Scored.MinClearanceMm
+// for the meaning of values at or below 0. It does not use the constraint checker, whose
+// distance is only a lower bound. Both pruning steps only skip pairs whose
+// distance is provably at least best, so the result does not depend on bound or on pair order.
+//
+// rdk's Mesh.DistanceFrom is exact only when the two meshes' world bounding boxes overlap; for
+// separated bounding-box nodes it returns the box gap, a lower bound (spatialmath/bvh.go,
+// bvhDistanceFromBVH). A positive result below best is therefore refined to the exact distance
+// over the mesh's triangles.
+func (c *checker) clearanceBelow(q []float64, bound float64) (float64, error) {
 	best := bound
 	geoms, err := referenceframe.FrameSystemGeometries(c.fs, referenceframe.FrameSystemInputs{armName: q})
 	if err != nil {
-		return math.NaN()
+		return math.NaN(), err
 	}
 	for _, gif := range geoms {
 		for _, g := range gif.Geometries() {
+			ar, ok := c.armRadius[g.Label()]
+			if !ok {
+				ar = math.Inf(1)
+			}
 			for i, o := range c.obstacles {
-				if g.Pose().Point().Sub(o.Pose().Point()).Norm()-c.armRadius[g.Label()]-c.obsRadius[i] >= best {
+				if lb := g.Pose().Point().Sub(o.Pose().Point()).Norm() - ar - c.obsRadius[i]; lb > 0 && lb >= best {
 					continue
 				}
 				if c.allowed[[2]string{g.Label(), o.Label()}] {
@@ -216,21 +286,68 @@ func (c *checker) clearanceBelow(q []float64, bound float64) float64 {
 				}
 				d, err := g.DistanceFrom(o)
 				if err != nil {
-					return math.NaN()
+					return math.NaN(), fmt.Errorf("%s vs %s: %w", g.Label(), o.Label(), err)
+				}
+				if d > 0 && d < best {
+					d = c.exactDistance(g, i, best)
 				}
 				best = math.Min(best, d)
 			}
 		}
 	}
+	return best, nil
+}
+
+// exactDistance is the exact distance between arm mesh g and obstacle i, or a value of at least
+// bound when it cannot be below bound. It is the minimum over triangle pairs of
+// Triangle.DistanceFrom(Triangle), which rdk computes exactly (-1 for intersecting triangles).
+// Falls back to rdk's Mesh.DistanceFrom for geometry it has no triangles for.
+func (c *checker) exactDistance(g spatialmath.Geometry, i int, bound float64) float64 {
+	local, otris := c.armTris[g.Label()], c.obsTris[i]
+	if local == nil || otris == nil {
+		d, _ := g.DistanceFrom(c.obstacles[i]) // already succeeded in the caller
+		return d
+	}
+	pose, oc := g.Pose(), c.obstacles[i].Pose().Point()
+	best := bound
+	for _, lt := range local {
+		pts := lt.Points()
+		w := [3]r3.Vector{
+			spatialmath.TransformPointByPose(pose, pts[0]),
+			spatialmath.TransformPointByPose(pose, pts[1]),
+			spatialmath.TransformPointByPose(pose, pts[2]),
+		}
+		tr := math.Max(w[1].Sub(w[0]).Norm(), w[2].Sub(w[0]).Norm())
+		if lb := w[0].Sub(oc).Norm() - tr - c.obsRadius[i]; lb > 0 && lb >= best {
+			continue
+		}
+		wt := spatialmath.NewTriangle(w[0], w[1], w[2])
+		for k, ot := range otris {
+			// Triangle-triangle distance is costly; skip pairs whose bounding spheres are apart.
+			if lb := w[0].Sub(c.otriCenter[i][k]).Norm() - tr - c.otriRadius[i][k]; lb > 0 && lb >= best {
+				continue
+			}
+			d, err := wt.DistanceFrom(ot)
+			if err != nil {
+				continue // triangle-triangle distance does not fail
+			}
+			best = math.Min(best, d)
+		}
+	}
 	return best
 }
 
-// minClearance is the minimum stateClearance over the densified path; NaN if any state fails.
-// States are independent, so they are split across workers, each pruning against its own best.
-func (c *checker) minClearance(ctx context.Context, path [][]float64) float64 {
+// minClearance is the minimum clearanceBelow over the densified path, NaN for an empty path.
+// States are independent, so they are split across workers; the result does not depend on the
+// worker count. It returns an error if any state cannot be measured or ctx is cancelled.
+func (c *checker) minClearance(ctx context.Context, path [][]float64, workers int) (float64, error) {
 	dense := densify(path)
-	workers := min(runtime.GOMAXPROCS(0), max(1, len(dense)))
+	if len(dense) == 0 {
+		return math.NaN(), nil
+	}
+	workers = min(max(1, workers), len(dense))
 	bests := make([]float64, workers)
+	errs := make([]error, workers)
 	var wg sync.WaitGroup
 	for w := range workers {
 		bests[w] = math.Inf(1)
@@ -238,13 +355,10 @@ func (c *checker) minClearance(ctx context.Context, path [][]float64) float64 {
 		go func() {
 			defer wg.Done()
 			for k := w; k < len(dense); k += workers {
-				if ctx.Err() != nil {
-					bests[w] = math.NaN()
+				if errs[w] = ctx.Err(); errs[w] != nil {
 					return
 				}
-				d := c.clearanceBelow(dense[k], bests[w])
-				bests[w] = d
-				if math.IsNaN(d) {
+				if bests[w], errs[w] = c.clearanceBelow(dense[k], bests[w]); errs[w] != nil {
 					return
 				}
 			}
@@ -252,13 +366,13 @@ func (c *checker) minClearance(ctx context.Context, path [][]float64) float64 {
 	}
 	wg.Wait()
 	best := math.Inf(1)
-	for _, b := range bests {
-		if math.IsNaN(b) {
-			return b
+	for w := range workers {
+		if errs[w] != nil {
+			return math.NaN(), errs[w]
 		}
-		best = math.Min(best, b)
+		best = math.Min(best, bests[w])
 	}
-	return best
+	return best, nil
 }
 
 // pathClear densifies path and checks every sample; it returns the first violation.

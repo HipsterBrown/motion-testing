@@ -108,11 +108,11 @@ func TestDiffNearMissesAndClearance(t *testing.T) {
 	}
 }
 
-func TestDiffMaxRowSumsPairs(t *testing.T) {
+func TestDiffMaxRowHasNoPairCount(t *testing.T) {
 	base := []Scored{sc("cage", 1, 1, "ok", 1, 1), sc("cage", 2, 1, "ok", 1, 1), sc("box", 1, 1, "ok", 1, 1)}
 	out := Diff(base, base, nil).Format(false)
-	if !strings.Contains(out, "| max | 3 |") {
-		t.Errorf("max row:\n%s", out)
+	if !strings.Contains(out, "| max | - |") {
+		t.Errorf("max row should print - for the pair count:\n%s", out)
 	}
 }
 

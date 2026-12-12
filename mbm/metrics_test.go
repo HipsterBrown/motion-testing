@@ -1,6 +1,7 @@
 package mbm
 
 import (
+	"context"
 	"math"
 	"testing"
 
@@ -115,15 +116,15 @@ func TestDistanceFromCoversPandaGeometries(t *testing.T) {
 	}
 }
 
-// thinWall returns the 1 mm wall of TestRecheckCatchesThinWall shifted up by dz mm, with the
-// sweep's start and goal, which rotate joint 0 from -0.6 to 0.6 rad through the base pose.
-func thinWall(t *testing.T, dz float64) (wall spatialmath.Geometry, start, goal, mid []float64) {
+// thinWall returns the 1 mm wall of TestRecheckCatchesThinWall, with the sweep's start and goal,
+// which rotate joint 0 from -0.6 to 0.6 rad through the mid pose.
+func thinWall(t *testing.T) (wall spatialmath.Geometry, start, goal []float64) {
 	t.Helper()
 	model, err := pandaModel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mid = []float64{0, -0.785, 0, -2.356, 0, 1.571, 0.785}
+	mid := []float64{0, -0.785, 0, -2.356, 0, 1.571, 0.785}
 	start = append([]float64{}, mid...)
 	start[0] = -0.6
 	goal = append([]float64{}, mid...)
@@ -132,62 +133,168 @@ func thinWall(t *testing.T, dz float64) (wall spatialmath.Geometry, start, goal,
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Wall at the end effector's mid-sweep position, 1 mm thin along the sweep direction
-	// (tangent to the circle about the base's z-axis), 100 mm along the radius and z.
 	theta := math.Atan2(ee.Point().Y, ee.Point().X)
-	pt := ee.Point().Add(r3.Vector{Z: dz})
-	wall, err = spatialmath.NewBox(spatialmath.NewPose(pt, &spatialmath.R4AA{Theta: theta, RZ: 1}), r3.Vector{X: 100, Y: 1, Z: 100}, "wall")
+	pose := spatialmath.NewPose(ee.Point(), &spatialmath.R4AA{Theta: theta, RZ: 1})
+	wall, err = spatialmath.NewBox(pose, r3.Vector{X: 100, Y: 1, Z: 100}, "wall")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return wall, start, goal, mid
+	return wall, start, goal
 }
 
-// The sweep passes 5 mm from the wall: the path minimum must match the exact distance at the
-// mid-sweep state (which the densified path samples exactly), and it is not a near miss.
-func TestMinClearance(t *testing.T) {
-	ctx := t.Context()
-	logger := logging.NewBlankLogger("test")
+func newTestChecker(t *testing.T, start, goal []float64, obstacles ...spatialmath.Geometry) *checker {
+	t.Helper()
 	fs, err := pandaFS()
 	if err != nil {
 		t.Fatal(err)
 	}
-	newC := func(dz float64) (*checker, []float64, []float64, []float64) {
-		wall, start, goal, mid := thinWall(t, dz)
-		c, err := newChecker(&Problem{Start: start, Goal: goal, Obstacles: []spatialmath.Geometry{wall}, FS: fs}, logger)
+	c, err := newChecker(&Problem{Start: start, Goal: goal, Obstacles: obstacles, FS: fs}, logging.NewBlankLogger("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// The sweep through the wall gives a clearance at or below zero (the value is a sentinel, not a depth).
+func TestMinClearanceCollidingIsNotPositive(t *testing.T) {
+	wall, start, goal := thinWall(t)
+	c := newTestChecker(t, start, goal, wall)
+	got, err := c.minClearance(t.Context(), [][]float64{start, goal}, 4)
+	if err != nil || !(got <= 0) {
+		t.Errorf("colliding path clearance = %v, %v; want <= 0", got, err)
+	}
+}
+
+// wallBeside returns a large thin wall whose face is offsetMm from the nearest point of the arm's
+// links at q, with the face normal n horizontal at angle theta. The arm lies on the +n side, the
+// closest arm point to a plane is a mesh vertex, and the wall is far larger than the arm, so the
+// exact clearance is min over vertices of (n.v - face), with no reference to the code under test.
+func wallBeside(t *testing.T, q []float64, theta, offsetMm float64) (spatialmath.Geometry, float64) {
+	t.Helper()
+	fs, err := pandaFS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	geoms, err := referenceframe.FrameSystemGeometries(fs, referenceframe.FrameSystemInputs{armName: q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := r3.Vector{X: math.Cos(theta), Y: math.Sin(theta)}
+	minProj := math.Inf(1)
+	for _, gif := range geoms {
+		for _, g := range gif.Geometries() {
+			m := g.(*spatialmath.Mesh)
+			for _, tri := range m.Triangles() {
+				for _, p := range tri.Points() {
+					minProj = math.Min(minProj, n.Dot(spatialmath.TransformPointByPose(m.Pose(), p)))
+				}
+			}
+		}
+	}
+	face := minProj - offsetMm // the wall's near face
+	center := n.Mul(face - 0.5)
+	pose := spatialmath.NewPose(center, &spatialmath.R4AA{Theta: theta, RZ: 1})
+	wall, err := spatialmath.NewBox(pose, r3.Vector{X: 1, Y: 6000, Z: 6000}, "wall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wall, offsetMm
+}
+
+// Known geometry: the arm is exactly 5 mm (and 2 mm) from a large wall, axis-aligned and rotated.
+// Close range exercises the triangle-level refinement, not only the bounding-box path.
+func TestMinClearanceKnownOffset(t *testing.T) {
+	q := []float64{0, -0.785, 0, -2.356, 0, 1.571, 0.785}
+	for _, theta := range []float64{0, 0.5, 2.0} {
+		for _, off := range []float64{5, 2} {
+			wall, want := wallBeside(t, q, theta, off)
+			c := newTestChecker(t, q, q, wall)
+			// A path of two identical states is one sample, so the minimum is exact.
+			got, err := c.minClearance(t.Context(), [][]float64{q, q}, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if math.Abs(got-want) > 1e-6 {
+				t.Errorf("theta %v: clearance = %v, want %v", theta, got, want)
+			}
+			if (Scored{Record: Record{Outcome: "ok"}, MinClearanceMm: got}).NearMiss() != (want < NearMissMm) {
+				t.Errorf("theta %v offset %v: wrong near-miss verdict", theta, want)
+			}
+		}
+	}
+}
+
+// rdk's Mesh.DistanceFrom returns a bounding-box gap (6.57 here) where the true distance is
+// 31.57; the refinement must return the true value for a rotated box and for a cylinder.
+func TestExactDistanceBeatsBoundingBoxLowerBound(t *testing.T) {
+	rot := spatialmath.NewPose(r3.Vector{}, &spatialmath.R4AA{Theta: math.Pi / 4, RZ: 1})
+	box, err := spatialmath.NewBox(rot, r3.Vector{X: 50, Y: 50, Z: 50}, "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cyl, err := spatialmath.NewCylinder(rot, 25, 50, "cyl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tri := spatialmath.NewTriangle(r3.Vector{X: 40, Y: 40}, r3.Vector{X: 40.5, Y: 40.5}, r3.Vector{X: 40, Y: 40, Z: 0.5})
+	mesh := spatialmath.NewMesh(spatialmath.NewZeroPose(), []*spatialmath.Triangle{tri}, "m")
+	for _, tc := range []struct {
+		o        spatialmath.Geometry
+		lo, hi   float64
+		wantName string
+	}{
+		{box, 31.5685 - 1e-3, 31.5685 + 1e-3, "box"},
+		{cyl, 31.5, 32.3, "cylinder"}, // a 16-sided polygon: at most a few percent beyond the circle
+	} {
+		if lb, _ := mesh.DistanceFrom(tc.o); lb > 10 {
+			t.Fatalf("%s: rdk lower bound %v; the test no longer shows the bounding-box gap", tc.wantName, lb)
+		}
+		c := &checker{armTris: map[string][]*spatialmath.Triangle{"m": mesh.Triangles()}}
+		c.addObstacle(tc.o)
+		if got := c.exactDistance(mesh, 0, math.Inf(1)); got < tc.lo || got > tc.hi {
+			t.Errorf("%s: exact distance = %v, want in [%v, %v]", tc.wantName, got, tc.lo, tc.hi)
+		}
+	}
+}
+
+// The reported clearance must not depend on how states are split across workers.
+func TestMinClearanceIndependentOfWorkers(t *testing.T) {
+	wall, start, _ := thinWall(t)
+	q := []float64{0, -0.785, 0, -2.356, 0, 1.571, 0.785}
+	q2 := append([]float64{}, q...)
+	q2[0], q2[3] = 0.04, -2.3
+	far, _ := wallBeside(t, q, 0.5, 3)
+	canPose := spatialmath.NewPose(r3.Vector{X: 400, Y: -300, Z: 300}, &spatialmath.R4AA{Theta: 0.3, RX: 1})
+	cyl, err := spatialmath.NewCylinder(canPose, 60, 200, "can")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three obstacles, one 3 mm from the arm at q.
+	c := newTestChecker(t, start, start, far, cyl, wall)
+	path := [][]float64{q, q2}
+	var first float64
+	for i, workers := range []int{1, 4, 3, 7} {
+		got, err := c.minClearance(t.Context(), path, workers)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c, start, goal, mid
-	}
-	// Colliding setup: penetration, so negative.
-	c, start, goal, _ := newC(0)
-	if got := c.minClearance(ctx, [][]float64{start, goal}); !(got < 0) {
-		t.Errorf("colliding path clearance = %v, want negative", got)
-	}
-	// Bisect the wall's height until the mid-sweep state is 5 mm clear.
-	lo, hi := 0.0, 1000.0
-	for range 40 {
-		dz := (lo + hi) / 2
-		c, _, _, mid := newC(dz)
-		if c.stateClearance(mid) > 5 {
-			hi = dz
-		} else {
-			lo = dz
+		if i == 0 {
+			first = got
+		} else if math.Float64bits(got) != math.Float64bits(first) {
+			t.Errorf("%d workers: %v, 1 worker: %v", workers, got, first)
 		}
 	}
-	c, start, goal, mid := newC(hi)
-	ref := c.stateClearance(mid)
-	if math.Abs(ref-5) > 1e-3 {
-		t.Fatalf("test setup: mid-sweep clearance %v, want 5", ref)
+}
+
+func TestMinClearanceEmptyPathAndCancel(t *testing.T) {
+	wall, start, goal := thinWall(t)
+	c := newTestChecker(t, start, goal, wall)
+	if got, err := c.minClearance(t.Context(), nil, 2); err != nil || !math.IsNaN(got) {
+		t.Errorf("empty path: %v, %v; want NaN, nil", got, err)
 	}
-	got := c.minClearance(ctx, [][]float64{start, goal})
-	// Samples are at most 0.1 degrees of joint motion apart: at most 1.8 mm of arc at 1 m reach,
-	// so the true minimum is at most 0.9 mm below the nearest sample; the mid state is a sample.
-	if got > 5+1e-3 || got < 5-1 {
-		t.Errorf("clearance = %v, want 5 (+0, -1) mm", got)
-	}
-	if (Scored{Record: Record{Outcome: "ok"}, MinClearanceMm: got}).NearMiss() {
-		t.Error("5 mm clearance counted as a near miss")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.minClearance(ctx, [][]float64{start, goal}, 2); err == nil {
+		t.Error("cancelled context should be an error")
 	}
 }

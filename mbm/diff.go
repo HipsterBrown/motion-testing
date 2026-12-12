@@ -194,13 +194,11 @@ func (r DiffResult) Format(verbose bool) string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n| Family | Pairs | Time ratio median | Time ratio p95 | Path ratio median |\n| --- | ---: | ---: | ---: | ---: |\n")
-	total := 0
 	for _, f := range r.Families {
-		total += f.N
 		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s |\n", f.Family, f.N,
 			ratioStr(f.TimeMedian, "%.3f"), ratioStr(f.TimeP95, "%.3f"), ratioStr(f.PathMedian, "%.3f"))
 	}
-	fmt.Fprintf(&b, "| max | %d | %s | %s | %s |\n\n", total,
+	fmt.Fprintf(&b, "| max | - | %s | %s | %s |\n\n",
 		ratioStr(r.MaxTimeMedian, "%.3f"), ratioStr(r.MaxTimeP95, "%.3f"), ratioStr(r.MaxPathMedian, "%.3f"))
 	fmt.Fprintf(&b, "SUMMARY fixed=%d new_failures=%d still_failing=%d unstable=%d "+
 		"max_time_median=%s max_time_p95=%s max_path_median=%s near_misses=%d\n",
