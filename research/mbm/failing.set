@@ -11,3 +11,9 @@ bookshelf_thin 52 1 # timeout
 bookshelf_thin 79 1 # invalid
 bookshelf_thin 89 1 # invalid
 cage 90 1 # invalid
+# Added from the isolated Mac baseline (results/mbm/base-iso, rdk 1fff4d79). On that machine, also invalid:
+# bookshelf_small 44, bookshelf_tall 79, bookshelf_tall 89 (already above). The CI-only entries above are ok there.
+table_pick 80  # invalid on isolated Mac baseline base-iso
+cage 5  # invalid on isolated Mac baseline base-iso
+cage 42  # invalid on isolated Mac baseline base-iso
+cage 73  # invalid on isolated Mac baseline base-iso

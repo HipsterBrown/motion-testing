@@ -1,0 +1,72 @@
+# Canary: per family, the 5 slowest and the 5 longest joint paths among ok plans in base-iso (rdk 1fff4d79,
+# isolated), excluding failing.set. Frozen for the whole loop. Joint length here = sum of L2 joint steps.
+table_pick 48  # slow
+table_pick 84  # slow
+table_pick 21  # slow
+table_pick 65  # slow
+table_pick 27  # slow
+table_pick 57  # long path
+table_pick 89  # long path
+table_pick 20  # long path
+table_pick 63  # long path
+table_pick 22  # long path
+table_under_pick 73  # slow
+table_under_pick 6  # slow
+table_under_pick 76  # slow
+table_under_pick 48  # slow
+table_under_pick 62  # slow
+table_under_pick 22  # long path
+table_under_pick 87  # long path
+table_under_pick 36  # long path
+table_under_pick 21  # long path
+table_under_pick 64  # long path
+box 30  # slow
+box 31  # slow
+box 57  # slow
+box 89  # slow
+box 59  # slow
+box 53  # long path
+box 56  # long path
+box 68  # long path
+box 5  # long path
+box 88  # long path
+bookshelf_small 100  # slow
+bookshelf_small 22  # slow
+bookshelf_small 32  # slow
+bookshelf_small 6  # slow
+bookshelf_small 90  # slow
+bookshelf_small 89  # long path
+bookshelf_small 82  # long path
+bookshelf_small 84  # long path
+bookshelf_small 69  # long path
+bookshelf_small 54  # long path
+bookshelf_tall 44  # slow
+bookshelf_tall 60  # slow
+bookshelf_tall 2  # slow
+bookshelf_tall 46  # slow
+bookshelf_tall 91  # slow
+bookshelf_tall 81  # long path
+bookshelf_tall 54  # long path
+bookshelf_tall 77  # long path
+bookshelf_tall 5  # long path
+bookshelf_tall 30  # long path
+bookshelf_thin 34  # slow
+bookshelf_thin 96  # slow
+bookshelf_thin 14  # slow
+bookshelf_thin 81  # slow
+bookshelf_thin 75  # slow
+bookshelf_thin 98  # long path
+bookshelf_thin 92  # long path
+bookshelf_thin 76  # long path
+bookshelf_thin 40  # long path
+bookshelf_thin 3  # long path
+cage 37  # slow
+cage 15  # slow
+cage 10  # slow
+cage 72  # slow
+cage 9  # slow
+cage 48  # long path
+cage 14  # long path
+cage 68  # long path
+cage 64  # long path
+cage 56  # long path
