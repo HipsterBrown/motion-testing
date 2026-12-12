@@ -9,6 +9,9 @@ on:
       modified_ref:
         description: rdk ref to compare against the baseline
         default: main
+      modified_repo:
+        description: GitHub owner/repo holding modified_ref (a fork works)
+        default: viamrobotics/rdk
 
 permissions:
   contents: read
@@ -41,8 +44,9 @@ jobs:
       - name: Plan with modified rdk
         env:
           MODIFIED_REF: ${{ inputs.modified_ref }}
+          MODIFIED_REPO: ${{ inputs.modified_repo }}
         run: |
-          export $(mbm/ci/use-rdk.sh "$MODIFIED_REF" | tee /dev/stderr | tail -1)
+          export $(mbm/ci/use-rdk.sh "$MODIFIED_REF" "$MODIFIED_REPO" | tee /dev/stderr | tail -1)
           go run ./cmd-mbm run --tier=pr modified
           git checkout go.mod go.sum
       # Scoring runs on the pinned rdk so both runs are judged by the same collision checker.
