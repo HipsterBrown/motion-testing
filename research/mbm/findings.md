@@ -90,3 +90,15 @@
   on a carriage). It passes with the buffer back at 1e-8 (iteration 5's changes kept), so the 1 mm
   default buffer causes it: a global margin rejects legitimate motions that pass within 1 mm of
   something. Candidate follow-up: apply the margin only to robot-vs-world-obstacle pairs.
+
+## Kept change review (Opus) and iteration 10
+
+- Kept c9ff045c7 (iterations 5+7+9) after the user raised p95 to 2.1. failing.set rerun: 7/7 fixed again.
+- Review: no benchmark gaming; but (1) safety: the start-state ignore list was computed with the 1 mm
+  margin, so a robot-obstacle pair within 1 mm at the start would never be checked again; (2) an
+  explicit `collision_buffer_mm` silently stopped applying to self/robot pairs; (3) the roadmap cache
+  key ignores the buffer; plus leftover markers, a dead field, stale comments.
+  Note: rdk has no separate 0 mm validation of the returned plan; the 0 mm check is the harness's.
+- Confirmation runs stopped; iteration 10 fixes these: `collision_buffer_mm` back to 1e-8 for all pairs,
+  new `obstacle_margin_mm` (default 1.0, obstacle pairs only), start-state ignore list at the old buffer.
+  Full run + confirmations restart after it.
