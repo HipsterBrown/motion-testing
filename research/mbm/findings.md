@@ -72,3 +72,11 @@
   cage 73, and new on the canary box 57, bookshelf_small 54.
 - Next (iteration 6, candidate 2, on top of 5): plan with a 1 mm collision buffer so states the planner
   accepts keep clearance that a coarse step cannot cross; the yardstick re-check stays at 0 mm.
+
+## Iteration 6: plan with a 1 mm collision buffer, on top of iteration 5 (saved on rdk branch mbm-research-it6)
+
+- **Fixes all 7 Mac failures with no new failure** in the failing or canary sets; canary near misses
+  24 -> 1. A planning margin covers the step-coarseness grazes that a skip fix alone cannot.
+- Rejected on time only: canary median up to 1.33x, p95 up to 2.51x. Confound: rdk derives the skip
+  cushion and the smoothing close-waypoint threshold as 10x the buffer, so both jumped to 10 mm.
+- Next (iteration 7): same 1 mm buffer, cushion fixed at 5 mm, smoothing threshold back to 0.1 mm.
