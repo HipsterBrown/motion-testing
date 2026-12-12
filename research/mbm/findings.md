@@ -41,3 +41,14 @@
   The reach is far too loose (it assumes a fully stretched arm), so steps are much finer than needed.
 - Next: a configuration-dependent bound (actual distance from each joint axis to downstream geometry
   at the segment start, plus what downstream joints can add over the segment).
+
+## Iteration 3: configuration-dependent displacement bound (rejected, saved on rdk branch mbm-research-it3)
+
+- Per-joint reach computed by forward kinematics at each chunk start (`JointReachAt`), min'd with
+  iteration 2's bound. Sound in a 640-segment property test (ur5e, mimic arm, ur20).
+- Step counts only fall ~20% from iteration 2 (still 6-30x the original), and the extra forward
+  kinematics per segment makes it far slower: canary time median up to 47x, p95 209x, 7 new timeouts.
+  Failing set: 5 fixed, bookshelf_small 44 and bookshelf_tall 79 time out.
+- Conclusion: any a-priori bound over the whole segment is too pessimistic. Pay only where clearance
+  is small: measure the actual geometry motion between the states being checked and subdivide only
+  when it could exceed the measured clearance (iteration 4, last try for candidate 1).
