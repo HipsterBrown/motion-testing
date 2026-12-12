@@ -153,3 +153,19 @@ func TestDiffStats(t *testing.T) {
 		t.Error("empty should be nan")
 	}
 }
+
+func TestPairRecords(t *testing.T) {
+	r := func(f string, p, s int) Record { return Record{Family: f, Problem: p, Seed: s} }
+	base := []Record{r("a", 1, 1), r("a", 2, 1), r("b", 1, 1), r("b", 1, 2)}
+	cand := []Record{r("b", 1, 2), r("a", 1, 1), r("c", 9, 1)}
+	b, c, onlyBase, onlyCand := PairRecords(base, cand)
+	if len(b) != 2 || b[0].Seed != 1 || b[0].Family != "a" || b[1].Family != "b" || b[1].Seed != 2 {
+		t.Errorf("base = %v", b)
+	}
+	if len(c) != 2 || c[0].Family != "b" || c[1].Family != "a" {
+		t.Errorf("cand = %v", c)
+	}
+	if onlyBase != 2 || onlyCand != 1 {
+		t.Errorf("only = %d, %d", onlyBase, onlyCand)
+	}
+}

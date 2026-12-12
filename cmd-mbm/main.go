@@ -136,17 +136,24 @@ func realMain() error {
 				return err
 			}
 		}
-		var both [2][]mbm.Scored
+		var recs [2][]mbm.Record
 		for i, name := range args {
-			recs, _, err := mbm.ReadResults(resultsDir(name))
-			if err != nil {
+			var err error
+			if recs[i], _, err = mbm.ReadResults(resultsDir(name)); err != nil {
 				return err
 			}
-			if both[i], err = mbm.Score(ctx, recs, nil); err != nil {
+		}
+		// Score only the paired plans: scoring is ~1 s per plan.
+		baseRecs, candRecs, onlyBase, onlyCand := mbm.PairRecords(recs[0], recs[1])
+		var both [2][]mbm.Scored
+		for i, rs := range [2][]mbm.Record{baseRecs, candRecs} {
+			var err error
+			if both[i], err = mbm.Score(ctx, rs, nil); err != nil {
 				return err
 			}
 		}
 		res := mbm.Diff(both[0], both[1], unstable)
+		res.OnlyBase, res.OnlyCand = onlyBase, onlyCand
 		if _, err := os.Stdout.WriteString(res.Format(*verbose)); err != nil {
 			return err
 		}

@@ -50,6 +50,34 @@ type diffKey struct {
 	problem, seed int
 }
 
+// PairRecords keeps the records of base and cand whose (family, problem, seed) is in both, in
+// their original order, and counts the ones dropped from each side.
+func PairRecords(base, cand []Record) (b, c []Record, onlyBase, onlyCand int) {
+	key := func(r Record) diffKey { return diffKey{r.Family, r.Problem, r.Seed} }
+	inBase, inCand := map[diffKey]bool{}, map[diffKey]bool{}
+	for _, r := range base {
+		inBase[key(r)] = true
+	}
+	for _, r := range cand {
+		inCand[key(r)] = true
+	}
+	for _, r := range base {
+		if inCand[key(r)] {
+			b = append(b, r)
+		} else {
+			onlyBase++
+		}
+	}
+	for _, r := range cand {
+		if inBase[key(r)] {
+			c = append(c, r)
+		} else {
+			onlyCand++
+		}
+	}
+	return b, c, onlyBase, onlyCand
+}
+
 // Diff pairs base and cand by (family, problem, seed), in base order, ignoring unpaired records.
 func Diff(base, cand []Scored, unstable []SetEntry) DiffResult {
 	skip := map[diffKey]bool{}
