@@ -139,8 +139,9 @@ Commit two set files:
 - `research/mbm/failing.set`: the 12 failing problems (the 10 invalid, bookshelf_tall 1,
   bookshelf_thin 52), plus the bookshelf_tall plan that flips between CPUs once Phase 2 finds it.
 - `research/mbm/canary.set`: problems most likely to regress from the candidate fixes: for each
-  family, the 5 slowest successful problems and the 5 with the smallest clearance (from Phase 2),
-  about 70 problems. Chosen once from the baseline, then frozen.
+  family, the 5 slowest successful problems and the 5 with the longest joint paths (from Phase 2),
+  about 70 problems. Chosen once from the baseline, then frozen. (Clearance can't rank them: Task
+  1.3 found that nearly every returned path passes within 0.002 mm of an obstacle.)
 
 ### Task 1.2: per-problem diff
 
@@ -236,7 +237,9 @@ for iteration in 1..:
 **Objective (higher is better, compared in this order):**
 1. Valid successes on all 700 problems at 60 s (`ok` outcomes after the re-check), not counting
    problems in `unstable.set`.
-2. Fewer near misses (min clearance under 1 mm).
+2. Fewer near misses (min clearance under 1 mm). At baseline about 98% of ok plans are near misses
+   (paths sit on the d >= 0 boundary; `CollisionBufferMM` is 1e-8), so this only moves with
+   candidate 2 (clearance margin); it is a tie-breaker, never a guardrail.
 3. Lower total median planning time across families.
 
 **Guardrails (any breach = reject, no exceptions):**
