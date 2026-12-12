@@ -57,7 +57,9 @@ func realMain() error {
 			logger = logging.NewLogger("mbm")
 		}
 		if *setFile != "" {
-			if *family != "" || *tierName != "pr" {
+			explicit := false
+			fset.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "tier" || f.Name == "family" })
+			if explicit {
 				return fmt.Errorf("--set cannot be combined with --tier or --family")
 			}
 			entries, err := mbm.ReadSet(*setFile)

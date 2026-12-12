@@ -93,6 +93,9 @@ func ReadSet(path string) ([]SetEntry, error) {
 			if perr == nil && len(f) == 3 {
 				e.Seed, perr = strconv.Atoi(f[2])
 			}
+			if perr == nil && e.Seed < 1 {
+				perr = fmt.Errorf("seed %d below 1", e.Seed)
+			}
 		}
 		if perr != nil {
 			return nil, fmt.Errorf("%s line %d: %w", path, i+1, perr)
@@ -118,8 +121,19 @@ func Run(ctx context.Context, tier Tier, dir string, families []string, logger l
 }
 
 // RunSet plans only the given entries, writing one <family>.jsonl per family that appears and
-// meta.json with Tier = name.
+// meta.json with Tier = name. Entries are grouped by family, in the order each family first
+// appears. dir must not already hold results (meta.json or any .jsonl), so nothing stale mixes in.
 func RunSet(ctx context.Context, name string, entries []SetEntry, dir string, logger logging.Logger) error {
+	stale, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "meta.json")); err == nil {
+		stale = append(stale, "meta.json")
+	}
+	if len(stale) > 0 {
+		return fmt.Errorf("%s already has results (%s); pick a new name", dir, filepath.Base(stale[0]))
+	}
 	jobs := map[string][]SetEntry{}
 	var families []string
 	for _, e := range entries {

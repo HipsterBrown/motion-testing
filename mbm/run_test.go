@@ -95,7 +95,7 @@ func TestReadSet(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
-	for _, bad := range []string{"cage 1\nnope 2\n", "cage x\n", "cage 101\n", "cage 0\n", "cage\n", "cage 1 s\n"} {
+	for _, bad := range []string{"cage 1\nnope 2\n", "cage x\n", "cage 101\n", "cage 0\n", "cage\n", "cage 1 s\n", "cage 1 0\n"} {
 		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -126,5 +126,18 @@ func TestRunSet(t *testing.T) {
 	}
 	if len(recs) != 2 || recs[0].Problem != 1 || recs[1].Problem != 2 || recs[1].Seed != 3 || meta.Tier != "set:test.set" {
 		t.Fatalf("got %+v %+v", recs, meta)
+	}
+}
+
+func TestRunSetRefusesExistingResults(t *testing.T) {
+	for _, file := range []string{"meta.json", "cage.jsonl"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, file), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := RunSet(t.Context(), "set:x", []SetEntry{{"table_pick", 1, 1}}, dir, nil)
+		if err == nil || !strings.Contains(err.Error(), "pick a new name") {
+			t.Errorf("%s: err = %v", file, err)
+		}
 	}
 }
