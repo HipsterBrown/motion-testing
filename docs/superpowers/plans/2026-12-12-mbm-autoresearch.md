@@ -261,6 +261,9 @@ for iteration in 1..:
 - Per family, paired time ratio versus `best` (from `diff`'s `max` row): median at most 1.10 and
   p95 at most 1.20, widened by the A/A formula in Phase 2 step 1a. Pure-speed iterations must not lower
   success.
+  **Amended 2026-12-12 after iteration 8 (user decision):** median at most 1.20 and p95 at most 2.0.
+  Iterations 1-8 showed no collision-free change fits 1.10/1.20 (checking every state costs 1.34x;
+  the best full run, iteration 8, was 1.04-1.18x median, 1.6-2.0x p95, +5% total wall time).
 - Per family, paired path ratio median at most 1.05, widened by the same formula.
 - Cumulative caps versus `baseline-mac`, so small kept regressions can't compound: paired time
   ratio median at most 1.25, path ratio median at most 1.08.
