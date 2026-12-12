@@ -52,3 +52,14 @@
 - Conclusion: any a-priori bound over the whole segment is too pessimistic. Pay only where clearance
   is small: measure the actual geometry motion between the states being checked and subdivide only
   when it could exceed the measured clearance (iteration 4, last try for candidate 1).
+
+## Iteration 4: measured conservative advancement (rejected, saved on rdk branch mbm-research-it4)
+
+- Keeps the step grid; before each skip it measures how far each moving geometry actually moved
+  (center + radius x rotation, x1.5) and halves the skip or bisects a step when that exceeds the clearance.
+- Worse on every axis than plain canSkip=0 (iteration 1): time median 5.8x, 12 canary failures. The extra
+  geometry evaluations per hop cost more than the checks they save, and the slowdown makes the planner
+  time out or find different paths, some of which graze (box 57, bookshelf_small 54, cage 15).
+- **Candidate 1 closed after 3 rejections.** Sound per-step checking during planning cannot fit the 1.10x
+  time budget: even checking every state (iteration 1) is 1.34x. The remaining candidates move the
+  cost off the planning hot path (cushion, planning margin, final-path repair).
