@@ -102,3 +102,13 @@
 - Confirmation runs stopped; iteration 10 fixes these: `collision_buffer_mm` back to 1e-8 for all pairs,
   new `obstacle_margin_mm` (default 1.0, obstacle pairs only), start-state ignore list at the old buffer.
   Full run + confirmations restart after it.
+
+## Iteration 10 re-review (Opus, read-only): approved
+
+- Upstream signatures of NewConstraintChecker / CreateAllCollisionConstraints / NewCollisionConstraintFS
+  restored (margin 0); armplanning uses new ...WithObstacleMargin / ...WithStartBuffer variants.
+- Skip cushion = ClearanceSkipCushionMM (5) + max(buffer, margin); guarded by TestSegmentSkipHonorsBuffer.
+- Start pairs between the buffer and the margin are checked at the plain buffer, obstacle pairs only;
+  no pair loses checking. Must-fix list empty.
+- Design caveat for the PR text: such a pair stays at the plain buffer for the whole motion, even after
+  it clears the margin (alternative: min(margin, start distance)).
