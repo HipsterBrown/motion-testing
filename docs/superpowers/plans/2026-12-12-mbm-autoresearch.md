@@ -39,7 +39,7 @@ Read in rdk at 1fff4d79. Both collision checks interpolate a segment in steps si
 moves more than its range / 1000. Then they skip states using the clearance at the last checked
 state:
 
-- `CheckSegmentFSConstraints` (`motionplan/constraint_checker.go:397-427`), used while planning:
+- `CheckStateConstraintsAcrossSegmentFS` (`motionplan/constraint_checker.go:397-427`), used while planning:
   `canSkip = floor((clearance - cushion) / resolution)`, cushion = max(0.1 mm, 10 x
   `CollisionBufferMM`) = 0.1 mm, up to 100 states.
 - `findCloseObstacleWaypoints` (`motionplan/armplanning/smooth.go:282-340`), the final
@@ -61,12 +61,20 @@ largest group.
 
 0. **Diagnostic, not a fix: disable skipping.** Set `canSkip` to 0 in both places. If the 10
    invalid paths disappear, the hypothesis above holds; the time cost measured here is the ceiling
-   the real fixes must beat. Never kept.
+   the real fixes must beat. Never kept. If some invalid paths survive, the step size itself is
+   also too coarse for distal points (a 0.44 degree J1 step moves a point 0.8 m out by about 6 mm,
+   three times the 2 mm resolution); then fix 1 must also size steps in `segmentStepCount` by the
+   same displacement bound, not only the skip. Record which invalid paths survive in findings.md.
 1. **Sound skip bound (conservative advancement).** Replace `resolution` in the `canSkip` divisor
    with a per-segment upper bound on how far any point of any robot geometry moves per step:
    sum over joints of |joint step| x (largest distance from that joint's axis to any geometry
    downstream of it), computed once per frame from its geometries. Fix it in one shared helper used
-   by both checks. Targets: all 10 invalid paths and the cross-CPU flip. Risk: fewer skips, so
+   by both checks. The clearance `CheckStateFSConstraints` returns includes self-collision
+   distances, where both links move, so the skip divides by 2 x the bound. Where the helper lives:
+   `SimpleModel.framesInOrder` is unexported, so either build the bound in `motionplan` from the
+   existing `frameCoverTable` sphere covers (preferred: already per-link and already used by the
+   checker), or add an exported helper in `referenceframe` from joint axes and downstream
+   `Geometries`. The implementer reads both and records the choice in the commit message. Targets: all 10 invalid paths and the cross-CPU flip. Risk: fewer skips, so
    slower planning; the time guardrails decide.
 2. **Clearance margin during planning, exact check at the end.** Plan with a small positive
    collision buffer (try 1, 2, 5 mm) so returned paths keep clearance, while the final validation
@@ -93,10 +101,22 @@ re-check, thresholds, problem set).
 - **rdk:** a separate worktree, never the user's `/Users/nick.hehr/src/rdk` working tree (it is on
   the user's own branch):
   `git -C /Users/nick.hehr/src/rdk worktree add /Users/nick.hehr/src/rdk-mbm-research -b mbm-research 1fff4d79`
+- **Yardstick rdk:** a second, detached worktree that never changes:
+  `git -C /Users/nick.hehr/src/rdk worktree add --detach /Users/nick.hehr/src/rdk-mbm-yardstick 1fff4d79`
 - **motion-testing:** `/Users/nick.hehr/src/motion-testing`, branch `mbm-autoresearch` off `main`
-  (c040b13). Point it at the worktree with
-  `go mod edit -replace go.viam.com/rdk=/Users/nick.hehr/src/rdk-mbm-research && go mod tidy`; never
-  commit that `replace`.
+  (c040b13). Never commit a `replace` in go.mod.
+- **Two binaries, because scoring uses rdk's own collision checker** (`mbm/metrics.go` `newChecker`
+  calls `motionplan.NewConstraintChecker`/`CheckStateFSConstraints`). If scoring were built against
+  the research worktree, a change that weakens collision checking would also weaken the re-check
+  and show up as "fixed". So:
+  - `bin/mbm-score`: built once, after Phase 1, with
+    `go mod edit -replace go.viam.com/rdk=/Users/nick.hehr/src/rdk-mbm-yardstick && go mod tidy &&
+    go build -o bin/mbm-score ./cmd-mbm && git checkout go.mod go.sum`. Used for every `report`
+    and `diff`. Rebuilt only if a harness bug forces it (that stops the loop; see guardrails).
+  - `bin/mbm-run`: rebuilt every iteration the same way but with the replace pointing at
+    `/Users/nick.hehr/src/rdk-mbm-research`. Used only for `run`. `run` records waypoints and
+    timing; it does not score.
+  - `bin/` is gitignored (add it if not).
 - **Machine:** run every timed comparison on the same machine (the user's M4 Pro), plugged in,
   nothing else heavy running. Record CPU in every log row (the `meta.json` header already does).
 - **Log:** `research/mbm/log.tsv` in motion-testing (committed), one row per iteration (see "The
@@ -129,6 +149,18 @@ Commit two set files:
 then a summary line: fixed count, new-failure count, median and p95 time ratio per family, max
 path-length ratio. Exit 1 if there is any new failure. Test with two hand-written results dirs.
 
+Only problems present in both dirs are compared, so `diff baseline-mac it3-canary` compares the
+canary problems. `--unstable=<file>` (same format as a set file) lists problems excluded from the
+new-failure count; they are still printed, marked `unstable`.
+
+The guardrails use paired statistics from this command, never family medians: family medians from
+`Summarize` are over successful plans only, so a fix that newly solves hard problems would raise
+them. Per family, over problems `ok` in both runs:
+- **time ratio:** median and p95 of per-problem `candidate time / baseline time`, ignoring problems
+  where both times are under 50 ms (jitter);
+- **path ratio:** median of per-problem `candidate joint length / baseline joint length`.
+Print these per family and a final `max` row; the loop reads only that row and the counts.
+
 ### Task 1.3: clearance and near-miss metrics
 
 Extend scoring with:
@@ -137,8 +169,11 @@ Extend scoring with:
   the checker uses). Report per plan and median per family.
 - **near miss:** a valid path whose min clearance is under 1 mm. Counted separately from invalid;
   these are the paths whose verdict can flip between CPUs.
-Test: the thin-wall setup from `TestRecheckCatchesThinWall`, moved 5 mm off the path, reports
-clearance about 5 mm and no near miss.
+Use `Geometry.DistanceFrom` (negative = penetration depth), not `CheckStateFSConstraints`'s return
+value, which is only a lower bound. Test: the thin-wall setup from `TestRecheckCatchesThinWall`,
+moved 5 mm off the path, reports clearance about 5 mm and no near miss; and a test that
+`DistanceFrom` succeeds for every Panda link geometry against a box and a cylinder, so a full run
+can't error halfway.
 
 ---
 
@@ -146,8 +181,16 @@ clearance about 5 mm and no near miss.
 
 Run on the baseline rdk worktree (no changes), on the user's machine:
 
-1. `cmd-mbm run --tier=full baseline-mac`, then `cmd-mbm report baseline-mac`. This is the
-   reference every iteration is compared with; the CI numbers are not (different CPU).
+1. `bin/mbm-run run --tier=full baseline-mac`, then `bin/mbm-score report baseline-mac`. This is
+   the reference; the CI numbers are not (different CPU).
+1a. **Noise floor (A/A run).** Run the unchanged baseline again as `baseline-mac-2` and
+   `bin/mbm-score diff baseline-mac baseline-mac-2`.
+   - Every problem whose outcome differs between the two runs goes in `research/mbm/unstable.set`
+     and is passed as `--unstable` to every later diff.
+   - Record the A/A `max` time-ratio row (median and p95) and path ratio. The loop's time and path
+     thresholds are the larger of the fixed values below and 1.5 x the A/A spread.
+   - If the A/A run alone breaches a threshold, stop and report: the loop would reject everything
+     for noise.
 2. For each invalid plan: the min clearance (negative = penetration depth), which segment of the
    returned path collides, and whether that segment was created by the smoother (compare the
    returned waypoints with the planner's pre-smoothing path: add a temporary debug log in the
@@ -169,12 +212,16 @@ for iteration in 1..:
   1. Pick the next hypothesis (candidate list + findings.md; iteration 1 is candidate 0). Write it in one sentence.
   2. Make the smallest rdk change that tests it, in the worktree. One idea per iteration.
   3. go test ./motionplan/... (rdk's own tests, in the worktree). Failing tests: fix or revert.
-  4. Fast check: cmd-mbm run --set=research/mbm/failing.set  it<N>-failing
-                 cmd-mbm run --set=research/mbm/canary.set   it<N>-canary
-     cmd-mbm diff best-subset it<N>-* ; reject now if canary has any new failure,
-     or if failing.set fixed count did not go up (unless the iteration is a pure speed-up).
-  5. Full check (only if 4 passed): cmd-mbm run --tier=full it<N> (each family in its own
-     process, as the nightly does); cmd-mbm diff best it<N>.
+  4. Fast check: bin/mbm-run run --set=research/mbm/failing.set  it<N>-failing
+                 bin/mbm-run run --set=research/mbm/canary.set   it<N>-canary
+     (runs use bin/mbm-run, rebuilt against the worktree; scoring uses bin/mbm-score)
+     bin/mbm-score diff --unstable=research/mbm/unstable.set best it<N>-failing
+     bin/mbm-score diff --unstable=research/mbm/unstable.set best it<N>-canary
+     Reject now if canary has any new failure, or if the failing.set fixed count did not go up
+     (unless the iteration is a pure speed-up).
+  5. Full check (only if 4 passed): bin/mbm-run run --tier=full it<N> (each family in its own
+     process, as the nightly does); bin/mbm-score diff --unstable=... best it<N>, and
+     bin/mbm-score diff --unstable=... baseline-mac it<N> for the cumulative caps.
   6. Keep if every guardrail holds and the objective improved; then commit in the worktree
      (message: the hypothesis and the measured effect) and set best = it<N>.
      Otherwise git -C rdk-mbm-research checkout -- . (revert) and record why.
@@ -187,10 +234,14 @@ for iteration in 1..:
 3. Lower total median planning time across families.
 
 **Guardrails (any breach = reject, no exceptions):**
-- Zero new failures: no problem that is `ok` in `best` may be `invalid`, `error` or `timeout`.
-- Per family, median planning time at most +10% and p95 at most +20% versus `best` (same
-  machine). Pure-speed iterations must not lower success.
-- Per family, median joint path length at most +5%.
+- Zero new failures: no problem that is `ok` in `best` may be `invalid`, `error` or `timeout`,
+  except problems in `unstable.set`.
+- Per family, paired time ratio versus `best` (from `diff`'s `max` row): median at most 1.10 and
+  p95 at most 1.20, or 1.5 x the A/A spread if larger. Pure-speed iterations must not lower
+  success.
+- Per family, paired path ratio median at most 1.05 (or 1.5 x A/A spread).
+- Cumulative caps versus `baseline-mac`, so small kept regressions can't compound: paired time
+  ratio median at most 1.25, path ratio median at most 1.08.
 - rdk's `go test ./motionplan/...` passes.
 - No change to motion-testing's scoring, thresholds or problem data during the loop (the yardstick
   stays fixed; harness bugs found mid-loop stop the loop and go to the human).
