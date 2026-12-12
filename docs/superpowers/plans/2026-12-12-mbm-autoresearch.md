@@ -264,6 +264,8 @@ for iteration in 1..:
   **Amended 2026-12-12 after iteration 8 (user decision):** median at most 1.20 and p95 at most 2.0.
   Iterations 1-8 showed no collision-free change fits 1.10/1.20 (checking every state costs 1.34x;
   the best full run, iteration 8, was 1.04-1.18x median, 1.6-2.0x p95, +5% total wall time).
+  **Amended again after iteration 9 (user decision):** p95 at most 2.1 (box was 2.029x in iteration 7
+  and 2.063x in iteration 9; every other family stayed under 1.93x).
 - Per family, paired path ratio median at most 1.05, widened by the same formula.
 - Cumulative caps versus `baseline-mac`, so small kept regressions can't compound: paired time
   ratio median at most 1.25, path ratio median at most 1.08.
