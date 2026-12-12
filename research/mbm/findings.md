@@ -63,3 +63,12 @@
 - **Candidate 1 closed after 3 rejections.** Sound per-step checking during planning cannot fit the 1.10x
   time budget: even checking every state (iteration 1) is 1.34x. The remaining candidates move the
   cost off the planning hot path (cushion, planning margin, final-path repair).
+
+## Iteration 5: skip cushion 0.1 -> 5 mm (rejected, closest yet; saved on rdk branch mbm-research-it5)
+
+- Fixes the same 5 as iteration 1 (skipping into the near zone was the cause) at a fraction of the
+  cost: failing-set time ~1.1x, canary median 1.12x. p95 2.26x and path 1.065 (box) still exceed limits.
+- Remaining collisions are all step-coarseness grazes, the same ones iteration 1 found: table_pick 80,
+  cage 73, and new on the canary box 57, bookshelf_small 54.
+- Next (iteration 6, candidate 2, on top of 5): plan with a 1 mm collision buffer so states the planner
+  accepts keep clearance that a coarse step cannot cross; the yardstick re-check stays at 0 mm.
