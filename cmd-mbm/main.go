@@ -2,6 +2,7 @@
 //
 //	cmd-mbm run [--tier=pr|full] [--family=F] [-v] <name>   plan into results/mbm/<name>
 //	cmd-mbm run --set=<file> [-v] <name>                    plan only the problems listed in file
+//	cmd-mbm run --isolate ...                               plan every problem in its own process (per-problem determinism)
 //	cmd-mbm report <name> [<modified>]                      markdown to stdout and results/mbm/<last>/mbm.md
 //	cmd-mbm diff [--unstable=<file>] [-v] <baseline> <candidate>   per-problem comparison; exits 1 on a new failure
 //	cmd-mbm ompl-log <name>                                 results/mbm/<name>/ompl/<family>.log
@@ -18,6 +19,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -54,13 +56,36 @@ func realMain() error {
 	setFile := fset.String("set", "", "run only the problems in this file")
 	unstableFile := fset.String("unstable", "", "diff: set file of unstable problems")
 	verbose := fset.Bool("v", false, "log every plan")
+	isolate := fset.Bool("isolate", false, "run: plan each problem in its own process")
+	problem := fset.Int("problem", 0, "run-one: problem number")
+	seed := fset.Int("seed", 1, "run-one: seed")
 	if err := fset.Parse(os.Args[2:]); err != nil {
 		return err
 	}
 	args := fset.Args()
 
 	switch os.Args[1] {
+	case "run-one": // hidden: child of run --isolate; prints one Record JSON line on stdout
+		out := os.Stdout
+		os.Stdout = os.Stderr // logs go to stderr
+		var logger logging.Logger
+		if *verbose {
+			logger = logging.NewLogger("mbm")
+		}
+		rec, err := mbm.PlanJob(ctx, mbm.SetEntry{Family: *family, Problem: *problem, Seed: *seed}, logger)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(rec)
+
 	case "run":
+		exe := ""
+		if *isolate {
+			var err error
+			if exe, err = os.Executable(); err != nil {
+				return err
+			}
+		}
 		if len(args) != 1 {
 			return fmt.Errorf("run needs a name")
 		}
@@ -78,7 +103,7 @@ func realMain() error {
 			if err != nil {
 				return err
 			}
-			return mbm.RunSet(ctx, "set:"+filepath.Base(*setFile), entries, resultsDir(args[0]), logger)
+			return mbm.RunSetIsolated(ctx, exe, "set:"+filepath.Base(*setFile), entries, resultsDir(args[0]), logger)
 		}
 		tier, ok := mbm.Tiers[*tierName]
 		if !ok {
@@ -88,7 +113,7 @@ func realMain() error {
 		if *family != "" {
 			families = []string{*family}
 		}
-		return mbm.Run(ctx, tier, resultsDir(args[0]), families, logger)
+		return mbm.RunIsolated(ctx, exe, tier, resultsDir(args[0]), families, logger)
 
 	case "report":
 		if len(args) < 1 || len(args) > 2 {

@@ -2,10 +2,12 @@ package mbm
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,6 +111,15 @@ func ReadSet(path string) ([]SetEntry, error) {
 // <dir>/<family>.jsonl plus <dir>/meta.json. A family's file is replaced, not appended to.
 // ReadResults tolerates a truncated last line only as an error, so a killed run is visible.
 func Run(ctx context.Context, tier Tier, dir string, families []string, logger logging.Logger) error {
+	return runTier(ctx, "", tier, dir, families, logger)
+}
+
+// RunIsolated is Run with every plan in its own child process (exe run-one), see runIsolated.
+func RunIsolated(ctx context.Context, exe string, tier Tier, dir string, families []string, logger logging.Logger) error {
+	return runTier(ctx, exe, tier, dir, families, logger)
+}
+
+func runTier(ctx context.Context, exe string, tier Tier, dir string, families []string, logger logging.Logger) error {
 	jobs := map[string][]SetEntry{}
 	for _, family := range families {
 		for id := 1; id <= tier.Problems; id++ {
@@ -117,13 +128,22 @@ func Run(ctx context.Context, tier Tier, dir string, families []string, logger l
 			}
 		}
 	}
-	return run(ctx, tier.Name, dir, families, jobs, logger)
+	return run(ctx, exe, tier.Name, dir, families, jobs, logger)
 }
 
 // RunSet plans only the given entries, writing one <family>.jsonl per family that appears and
 // meta.json with Tier = name. Entries are grouped by family, in the order each family first
 // appears. dir must not already hold results (meta.json or any .jsonl), so nothing stale mixes in.
 func RunSet(ctx context.Context, name string, entries []SetEntry, dir string, logger logging.Logger) error {
+	return runSet(ctx, "", name, entries, dir, logger)
+}
+
+// RunSetIsolated is RunSet with every plan in its own child process (exe run-one).
+func RunSetIsolated(ctx context.Context, exe, name string, entries []SetEntry, dir string, logger logging.Logger) error {
+	return runSet(ctx, exe, name, entries, dir, logger)
+}
+
+func runSet(ctx context.Context, exe, name string, entries []SetEntry, dir string, logger logging.Logger) error {
 	stale, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 	if err != nil {
 		return err
@@ -142,10 +162,16 @@ func RunSet(ctx context.Context, name string, entries []SetEntry, dir string, lo
 		}
 		jobs[e.Family] = append(jobs[e.Family], e)
 	}
-	return run(ctx, name, dir, families, jobs, logger)
+	return run(ctx, exe, name, dir, families, jobs, logger)
 }
 
-func run(ctx context.Context, name, dir string, families []string, jobs map[string][]SetEntry, logger logging.Logger) error {
+// run plans in this process, or when exe is set in one child process per job. A non-nil logger
+// means verbose.
+func run(ctx context.Context, exe, name, dir string, families []string, jobs map[string][]SetEntry, logger logging.Logger) error {
+	verbose := logger != nil
+	if exe != "" {
+		name += "+isolated"
+	}
 	if logger == nil {
 		logger = logging.NewBlankLogger("mbm")
 	}
@@ -160,22 +186,85 @@ func run(ctx context.Context, name, dir string, families []string, jobs map[stri
 	} else if err != nil {
 		return err
 	}
-	// Never load or save roadmaps on disk; a run must not depend on earlier runs.
-	if err := os.Setenv("MOTION_ROADMAP_CACHE_DIR", ""); err != nil {
-		return err
+	plan := func(j SetEntry) (Record, error) { return runChild(ctx, exe, j, verbose), nil }
+	if exe == "" {
+		// Never load or save roadmaps on disk; a run must not depend on earlier runs.
+		if err := os.Setenv("MOTION_ROADMAP_CACHE_DIR", ""); err != nil {
+			return err
+		}
+		plan = func(j SetEntry) (Record, error) {
+			p, err := Load(j.Family, j.Problem)
+			if err != nil {
+				return Record{}, err
+			}
+			return planOne(ctx, p, j.Seed, logger), nil
+		}
 	}
 	for _, family := range families {
-		armplanning.ClearSeedCache()
-		if err := runFamily(ctx, jobs[family], filepath.Join(dir, family+".jsonl"), logger); err != nil {
+		if exe == "" {
+			armplanning.ClearSeedCache()
+		}
+		if err := runFamily(jobs[family], filepath.Join(dir, family+".jsonl"), logger, plan); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// PlanJob plans one job in this process, the child side of an isolated run: same setup as a
+// non-isolated run (no roadmaps on disk, seed cache cleared). A nil logger discards logs.
+func PlanJob(ctx context.Context, j SetEntry, logger logging.Logger) (Record, error) {
+	if logger == nil {
+		logger = logging.NewBlankLogger("mbm")
+	}
+	if err := os.Setenv("MOTION_ROADMAP_CACHE_DIR", ""); err != nil {
+		return Record{}, err
+	}
+	armplanning.ClearSeedCache()
+	p, err := Load(j.Family, j.Problem)
+	if err != nil {
+		return Record{}, err
+	}
+	return planOne(ctx, p, j.Seed, logger), nil
+}
+
+// runChild plans j in a fresh process, `exe run-one ...`, which prints one Record JSON line. Any
+// failure becomes an error Record so one crash does not end the run. The child's stderr is shown
+// only when verbose, but its last lines go into the error message.
+func runChild(ctx context.Context, exe string, j SetEntry, verbose bool) Record {
+	args := []string{"run-one", "--family", j.Family, "--problem", strconv.Itoa(j.Problem), "--seed", strconv.Itoa(j.Seed)}
+	if verbose {
+		args = append(args, "-v")
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // exe is our own binary
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if verbose {
+		cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
+	}
+	start := time.Now()
+	err := cmd.Run()
+	var rec Record
+	if err == nil {
+		if err = json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &rec); err != nil {
+			err = fmt.Errorf("unparsable child output: %w", err)
+		}
+	}
+	if err != nil {
+		lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+		lines = lines[max(0, len(lines)-5):]
+		return Record{
+			Family: j.Family, Problem: j.Problem, Seed: j.Seed, Outcome: "error", TimeS: time.Since(start).Seconds(),
+			Error: fmt.Sprintf("child process: %v: %s", err, strings.Join(lines, " | ")),
+		}
+	}
+	return rec
+}
+
 // runFamily writes each record as soon as it is planned, so a job killed mid-family (CI time
 // limits) keeps everything planned so far.
-func runFamily(ctx context.Context, jobs []SetEntry, path string, logger logging.Logger) (err error) {
+func runFamily(jobs []SetEntry, path string, logger logging.Logger, plan func(SetEntry) (Record, error)) (err error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
@@ -183,11 +272,10 @@ func runFamily(ctx context.Context, jobs []SetEntry, path string, logger logging
 	defer func() { err = errors.Join(err, f.Close()) }()
 	enc := json.NewEncoder(f) // unbuffered: each Encode is one write to the file
 	for _, j := range jobs {
-		p, err := Load(j.Family, j.Problem)
+		rec, err := plan(j)
 		if err != nil {
 			return err
 		}
-		rec := planOne(ctx, p, j.Seed, logger)
 		logger.Infof("%s %d seed %d: %s in %.3fs", j.Family, j.Problem, j.Seed, rec.Outcome, rec.TimeS)
 		if err := enc.Encode(rec); err != nil {
 			return err

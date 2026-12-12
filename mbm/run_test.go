@@ -141,3 +141,47 @@ func TestRunSetRefusesExistingResults(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanJobRecord(t *testing.T) {
+	if testing.Short() {
+		t.Skip("plans a real problem")
+	}
+	rec, err := PlanJob(t.Context(), SetEntry{"table_pick", 1, 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Family != "table_pick" || rec.Problem != 1 || rec.Seed != 1 || rec.Outcome != "ok" || len(rec.Waypoints) < 2 {
+		t.Fatalf("got %+v", rec)
+	}
+}
+
+func TestIsolatedFailingChildContinues(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "child.sh")
+	script := "#!/bin/sh\necho oops >&2\nif [ \"$5\" = 2 ]; then echo 'not json'; exit 0; fi\nexit 3\n"
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	entries := []SetEntry{{"table_pick", 1, 1}, {"table_pick", 2, 2}, {"cage", 3, 1}}
+	if err := RunSetIsolated(t.Context(), exe, "set:x", entries, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	recs, meta, err := ReadResults(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Tier != "set:x+isolated" {
+		t.Errorf("tier %q", meta.Tier)
+	}
+	if len(recs) != 3 {
+		t.Fatalf("got %+v", recs)
+	}
+	for _, r := range recs {
+		if r.Outcome != "error" || !strings.Contains(r.Error, "oops") || (r.Problem == 2 && !strings.Contains(r.Error, "unparsable")) {
+			t.Errorf("got %+v", r)
+		}
+	}
+	if recs[0].Problem != 1 || recs[1].Problem != 2 || recs[2].Family != "cage" { // Families order, then job order
+		t.Errorf("order: %+v", recs)
+	}
+}
