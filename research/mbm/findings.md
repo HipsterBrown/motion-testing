@@ -17,3 +17,15 @@
 - **Clearance:** median 0.4-5.3 mm per family; 20-66 near misses (<1 mm) per family; cage is tightest.
 - Earlier warm (non-isolated) Mac runs, kept as evidence: invalid table_pick 80, table_under_pick 42,
   bookshelf_small 44, bookshelf_tall 31/79/89, bookshelf_thin 98.
+
+## Iteration 1 (diagnostic): collision-check skipping disabled
+
+- Fixes 5 of 7 Mac failures (bookshelf_small 44, bookshelf_tall 79/89, cage 5/42). So the clearance skip
+  does let paths through obstacles.
+- table_pick 80 and cage 73 still collide, and 4 new paths graze (box 57, bookshelf_small 54/92,
+  bookshelf_thin 91) even though every interpolated state is checked. The interpolation step
+  (2 mm / 2 deg of end-effector motion, or joint range/1000) lets distal geometry move far enough
+  between checked states to clip an obstacle. Fix 1 must size the steps by a geometry-displacement
+  bound, not only the skip.
+- Cost of checking every state: paired time median up to 1.34x, p95 up to 2.32x per family. Any real
+  fix must beat this.
