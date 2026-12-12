@@ -108,7 +108,7 @@ func Markdown(meta Meta, sums []FamilySummary) string {
 // success by more than the 2-point threshold, a grazing contact can flip a plan's re-check verdict
 // between CPUs, and shared CI runners are too noisy for timing.
 func Compare(baseMeta, modMeta Meta, base, mod []FamilySummary) (string, bool) {
-	judgeTime := modMeta.Tier == "full"
+	judgeTime := strings.TrimSuffix(modMeta.Tier, "+isolated") == "full"
 	baseByFamily, modByFamily := map[string]FamilySummary{}, map[string]FamilySummary{}
 	for _, s := range base {
 		baseByFamily[s.Family] = s

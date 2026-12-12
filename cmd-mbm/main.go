@@ -23,8 +23,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"go.viam.com/rdk/logging"
 
@@ -49,7 +51,8 @@ func realMain() error {
 	if len(os.Args) < 2 {
 		return fmt.Errorf("usage: cmd-mbm run, report, diff or ompl-log, see the package doc")
 	}
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	fset := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	tierName := fset.String("tier", "pr", "pr or full")
 	family := fset.String("family", "", "run only this family")

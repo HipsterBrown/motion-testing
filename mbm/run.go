@@ -228,6 +228,9 @@ func PlanJob(ctx context.Context, j SetEntry, logger logging.Logger) (Record, er
 	return planOne(ctx, p, j.Seed, logger), nil
 }
 
+// childDeadline is a child's hard limit, far above the plan's own TimeoutS; a variable for tests.
+var childDeadline = 3 * TimeoutS * time.Second
+
 // runChild plans j in a fresh process, `exe run-one ...`, which prints one Record JSON line. Any
 // failure becomes an error Record so one crash does not end the run. The child's stderr is shown
 // only when verbose, but its last lines go into the error message.
@@ -237,29 +240,39 @@ func runChild(ctx context.Context, exe string, j SetEntry, verbose bool) Record 
 		args = append(args, "-v")
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // exe is our own binary
+	cctx, cancel := context.WithTimeout(ctx, childDeadline)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, exe, args...) //nolint:gosec // exe is our own binary
+	cmd.WaitDelay = 5 * time.Second                // a killed child's grandchildren may hold the pipes open
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if verbose {
 		cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
 	}
-	start := time.Now()
 	err := cmd.Run()
 	var rec Record
 	if err == nil {
 		if err = json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &rec); err != nil {
 			err = fmt.Errorf("unparsable child output: %w", err)
+		} else if rec.Family != j.Family || rec.Problem != j.Problem || rec.Seed != j.Seed {
+			err = fmt.Errorf("child answered for %s %d seed %d, not this job", rec.Family, rec.Problem, rec.Seed)
 		}
 	}
-	if err != nil {
-		lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
-		lines = lines[max(0, len(lines)-5):]
-		return Record{
-			Family: j.Family, Problem: j.Problem, Seed: j.Seed, Outcome: "error", TimeS: time.Since(start).Seconds(),
-			Error: fmt.Sprintf("child process: %v: %s", err, strings.Join(lines, " | ")),
+	if err == nil {
+		return rec
+	}
+	if cctx.Err() == context.DeadlineExceeded {
+		err = fmt.Errorf("timed out after %v and was killed: %w", childDeadline, err)
+	}
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	msg := fmt.Sprintf("child process: %v: %s", err, strings.Join(lines[max(0, len(lines)-5):], " | "))
+	for _, l := range lines {
+		if strings.HasPrefix(l, "panic:") {
+			msg += " [first " + l + "]"
+			break
 		}
 	}
-	return rec
+	return Record{Family: j.Family, Problem: j.Problem, Seed: j.Seed, Outcome: "error", Error: msg}
 }
 
 // runFamily writes each record as soon as it is planned, so a job killed mid-family (CI time

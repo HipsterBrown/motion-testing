@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClassify(t *testing.T) {
@@ -183,5 +184,36 @@ func TestIsolatedFailingChildContinues(t *testing.T) {
 	}
 	if recs[0].Problem != 1 || recs[1].Problem != 2 || recs[2].Family != "cage" { // Families order, then job order
 		t.Errorf("order: %+v", recs)
+	}
+}
+
+func TestIsolatedChildDeadlineAndChecks(t *testing.T) {
+	old := childDeadline
+	childDeadline = 300 * time.Millisecond
+	t.Cleanup(func() { childDeadline = old })
+	dir := t.TempDir()
+	hang := filepath.Join(dir, "hang.sh")
+	wrong := filepath.Join(dir, "wrong.sh")
+	panicky := filepath.Join(dir, "panic.sh")
+	for p, body := range map[string]string{
+		hang:    "sleep 1000\n",
+		wrong:   `echo '{"family":"cage","problem":9,"seed":1,"outcome":"ok","time_s":3}'` + "\n",
+		panicky: "echo 'panic: boom' >&2\necho 'goroutine 1' >&2\nexit 2\n",
+	} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := SetEntry{"table_pick", 1, 1}
+	start := time.Now()
+	r := runChild(t.Context(), hang, j, false)
+	if r.Outcome != "error" || !strings.Contains(r.Error, "timed out") || r.TimeS != 0 || time.Since(start) > 20*time.Second {
+		t.Errorf("hang: %+v after %v", r, time.Since(start))
+	}
+	if r := runChild(t.Context(), wrong, j, false); r.Outcome != "error" || !strings.Contains(r.Error, "not this job") || r.TimeS != 0 {
+		t.Errorf("wrong: %+v", r)
+	}
+	if r := runChild(t.Context(), panicky, j, false); !strings.Contains(r.Error, "first panic: boom") {
+		t.Errorf("panic: %+v", r)
 	}
 }

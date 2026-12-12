@@ -101,3 +101,12 @@ func TestComparePRTierIsInformational(t *testing.T) {
 		t.Error("full-tier comparison with the same flags must fail")
 	}
 }
+
+func TestCompareIsolatedFullTierIsJudged(t *testing.T) {
+	s := func(ok float64) []FamilySummary {
+		return []FamilySummary{{Family: "cage", Success60: 1, JointLength: 1, MedianOkS: ok}}
+	}
+	if _, regressed := Compare(Meta{Tier: "full"}, Meta{Tier: "full+isolated"}, s(1), s(2)); !regressed {
+		t.Error("full+isolated must judge time like full")
+	}
+}
