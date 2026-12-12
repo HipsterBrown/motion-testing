@@ -1,0 +1,243 @@
+# Auto-research: make the failing MotionBenchMaker plans succeed without regressions
+
+> **For agentic workers:** this is a research program, not a fixed implementation plan. Run the
+> loop in Phase 3 until a stop condition holds. Phase 1 (harness) is ordinary implementation:
+> use superpowers:test-driven-development for it. Never push to `viamrobotics/*`; never open PRs.
+
+**Goal:** change rdk's motion planning so the 12 plans that failed the Dec 12, 2026 nightly run
+(10 collide at a 0.1 degree re-check, 1 planner error, 1 timeout) succeed with collision-free paths,
+while none of the other 688 problems gets worse.
+
+**Baseline:** rdk `main` at 1fff4d79, motion-testing c040b13, nightly run
+https://github.com/HipsterBrown/motion-testing/actions/runs/48910050206. Results and the failing
+problem list are in the "First benchmark results" section of the doc "Motion gap analysis and
+benchmark suite: Viam vs MoveIt 2"; the failing plans' requests are in the Drive folder linked
+there.
+
+**Method:** a keep-or-revert loop. Each iteration makes one small, hypothesis-driven change in an
+rdk worktree, scores it on a fast fixed set, and only then on all 700 problems. A change is kept
+only if it beats the current best on the objective and passes every guardrail. Everything is
+logged to one TSV so the search is auditable.
+
+---
+
+## What we already know
+
+| Failure | Count | Evidence | Likely cause |
+| --- | ---: | --- | --- |
+| Invalid path (collides at 0.1 degree re-check) | 10 | 9 of 10 are a gripper finger against a shelf, table or can; one is `panda_link6` vs a cage bar. One more flips between x86 and ARM (grazing). | Clearance-bound skipping (see below) lets both collision checks jump over states where a finger passes through a thin obstacle. |
+| Planner error | 1 | bookshelf_tall 1: "smoothed path segment 1 invalid at full resolution" after 0.3 s | The same final check rejects the smoothed path and the planner returns an error instead of falling back to a path it already validated. |
+| Timeout | 1 | bookshelf_thin 52: no path in 60 s | Search; unrelated to the above. Lowest priority. |
+
+These are hypotheses until Phase 2 measures them.
+
+### The leading hypothesis: clearance-bound skipping is unsound for distal geometry
+
+Read in rdk at 1fff4d79. Both collision checks interpolate a segment in steps sized by
+`segmentStepCount` (`motionplan/constraint_checker.go`): enough steps that the arm's frame origin
+(the end effector) moves at most `Resolution` (2 mm) or rotates at most 2 degrees, and no joint
+moves more than its range / 1000. Then they skip states using the clearance at the last checked
+state:
+
+- `CheckSegmentFSConstraints` (`motionplan/constraint_checker.go:397-427`), used while planning:
+  `canSkip = floor((clearance - cushion) / resolution)`, cushion = max(0.1 mm, 10 x
+  `CollisionBufferMM`) = 0.1 mm, up to 100 states.
+- `findCloseObstacleWaypoints` (`motionplan/armplanning/smooth.go:282-340`), the final
+  full-resolution check after smoothing: the same skip with the same 0.1 mm threshold.
+
+Skipping k states is safe only if no point on any robot geometry moves more than `resolution` per
+step. The step count bounds the end-effector origin and joint deltas, not points on a lever arm:
+a finger tip 5 to 10 cm from the flange swings further than the origin when the wrist rotates, and
+mid-arm links move further than the end effector when the shoulder turns while the wrist
+compensates. The comment at `constraint_checker.go:404-411` says so itself and relies on the
+0.1 mm cushion to absorb it, which is too small for a 2 mm step. A thin shelf or can edge between
+two checked states is then never seen. This fits every observation: fingers dominate, obstacles
+are thin, the failures are grazes, and verdicts flip between CPUs.
+
+## Candidate fixes, in the order to try them
+
+Each is a hypothesis for one or more loop iterations. Start with the cheapest that targets the
+largest group.
+
+0. **Diagnostic, not a fix: disable skipping.** Set `canSkip` to 0 in both places. If the 10
+   invalid paths disappear, the hypothesis above holds; the time cost measured here is the ceiling
+   the real fixes must beat. Never kept.
+1. **Sound skip bound (conservative advancement).** Replace `resolution` in the `canSkip` divisor
+   with a per-segment upper bound on how far any point of any robot geometry moves per step:
+   sum over joints of |joint step| x (largest distance from that joint's axis to any geometry
+   downstream of it), computed once per frame from its geometries. Fix it in one shared helper used
+   by both checks. Targets: all 10 invalid paths and the cross-CPU flip. Risk: fewer skips, so
+   slower planning; the time guardrails decide.
+2. **Clearance margin during planning, exact check at the end.** Plan with a small positive
+   collision buffer (try 1, 2, 5 mm) so returned paths keep clearance, while the final validation
+   and the re-check stay at 0 mm. Targets: near misses and the cross-CPU flip; with fix 1 alone a
+   path may still pass within 0.1 mm. Risk: narrow passages (cage, bookshelf_thin, box) lose
+   success or get slower.
+3. **Bigger cushion.** Raise the skip cushion from 0.1 mm to a few mm. Cheap, but only shrinks
+   the hole; try it if 1 is too slow, and keep it only if the re-check finds no invalid paths.
+4. **Fall back instead of failing.** When the final check rejects a smoothed segment, re-smooth
+   that segment less aggressively or return the unsmoothed (already validated) path for it,
+   instead of erroring. Targets: bookshelf_tall 1, which may also disappear with fix 1 (the
+   planning check and the final check then agree). Low regression risk.
+5. **Search for bookshelf_thin 52.** Only after 0 to 4: look at why cBiRRT and the lazy PRM both
+   time out (IK goal reachable? narrow passage?). May be out of scope for this program.
+
+Out of scope: planner algorithm swaps, new IK solvers, anything outside `motionplan/` and
+`referenceframe/`/`spatialmath/` collision code, and the benchmark's own definitions (the
+re-check, thresholds, problem set).
+
+---
+
+## Workspace
+
+- **rdk:** a separate worktree, never the user's `/Users/nick.hehr/src/rdk` working tree (it is on
+  the user's own branch):
+  `git -C /Users/nick.hehr/src/rdk worktree add /Users/nick.hehr/src/rdk-mbm-research -b mbm-research 1fff4d79`
+- **motion-testing:** `/Users/nick.hehr/src/motion-testing`, branch `mbm-autoresearch` off `main`
+  (c040b13). Point it at the worktree with
+  `go mod edit -replace go.viam.com/rdk=/Users/nick.hehr/src/rdk-mbm-research && go mod tidy`; never
+  commit that `replace`.
+- **Machine:** run every timed comparison on the same machine (the user's M4 Pro), plugged in,
+  nothing else heavy running. Record CPU in every log row (the `meta.json` header already does).
+- **Log:** `research/mbm/log.tsv` in motion-testing (committed), one row per iteration (see "The
+  loop"). Raw results stay under `results/mbm/` (gitignored).
+
+---
+
+## Phase 1: harness additions (motion-testing, before any rdk change)
+
+Small, tested additions so each iteration is cheap and its verdict is mechanical.
+
+### Task 1.1: run an explicit problem set
+
+`cmd-mbm run --set=<file>` plans only the listed problems. File format, one per line:
+`<family> <problem> [seed]` (seed defaults to 1); `#` comments. `Run` takes a list of
+`(family, problem, seed)` instead of a tier when a set is given; results still go to one JSONL per
+family. Test: a two-line set produces exactly two records.
+
+Commit two set files:
+- `research/mbm/failing.set`: the 12 failing problems (the 10 invalid, bookshelf_tall 1,
+  bookshelf_thin 52), plus the bookshelf_tall plan that flips between CPUs once Phase 2 finds it.
+- `research/mbm/canary.set`: problems most likely to regress from the candidate fixes: for each
+  family, the 5 slowest successful problems and the 5 with the smallest clearance (from Phase 2),
+  about 70 problems. Chosen once from the baseline, then frozen.
+
+### Task 1.2: per-problem diff
+
+`cmd-mbm diff <baseline> <candidate>` prints, per problem present in both: outcome change
+(`fixed`, `new failure`, `still failing`), time ratio, joint-length ratio, and min clearance change;
+then a summary line: fixed count, new-failure count, median and p95 time ratio per family, max
+path-length ratio. Exit 1 if there is any new failure. Test with two hand-written results dirs.
+
+### Task 1.3: clearance and near-miss metrics
+
+Extend scoring with:
+- **min clearance (mm)** along the densified path, from the closest distance between any arm
+  geometry and any obstacle (spatialmath geometries have distance queries; use the same geometries
+  the checker uses). Report per plan and median per family.
+- **near miss:** a valid path whose min clearance is under 1 mm. Counted separately from invalid;
+  these are the paths whose verdict can flip between CPUs.
+Test: the thin-wall setup from `TestRecheckCatchesThinWall`, moved 5 mm off the path, reports
+clearance about 5 mm and no near miss.
+
+---
+
+## Phase 2: measure before changing anything
+
+Run on the baseline rdk worktree (no changes), on the user's machine:
+
+1. `cmd-mbm run --tier=full baseline-mac`, then `cmd-mbm report baseline-mac`. This is the
+   reference every iteration is compared with; the CI numbers are not (different CPU).
+2. For each invalid plan: the min clearance (negative = penetration depth), which segment of the
+   returned path collides, and whether that segment was created by the smoother (compare the
+   returned waypoints with the planner's pre-smoothing path: add a temporary debug log in the
+   worktree, not committed to the fix branch).
+3. Identify the bookshelf_tall plan that is invalid on x86 and valid on ARM: it is the valid plan
+   with the smallest clearance in that family. Add it to `failing.set`.
+4. Freeze `canary.set` from this run.
+5. Write the findings as the first rows of `research/mbm/log.tsv` (iteration 0) and a short
+   `research/mbm/findings.md`: penetration depths, smoothing vs not, and which candidate fixes the
+   numbers support. Reorder the candidate list if the data says so.
+
+---
+
+## Phase 3: the loop
+
+```
+best = baseline-mac
+for iteration in 1..:
+  1. Pick the next hypothesis (candidate list + findings.md; iteration 1 is candidate 0). Write it in one sentence.
+  2. Make the smallest rdk change that tests it, in the worktree. One idea per iteration.
+  3. go test ./motionplan/... (rdk's own tests, in the worktree). Failing tests: fix or revert.
+  4. Fast check: cmd-mbm run --set=research/mbm/failing.set  it<N>-failing
+                 cmd-mbm run --set=research/mbm/canary.set   it<N>-canary
+     cmd-mbm diff best-subset it<N>-* ; reject now if canary has any new failure,
+     or if failing.set fixed count did not go up (unless the iteration is a pure speed-up).
+  5. Full check (only if 4 passed): cmd-mbm run --tier=full it<N> (each family in its own
+     process, as the nightly does); cmd-mbm diff best it<N>.
+  6. Keep if every guardrail holds and the objective improved; then commit in the worktree
+     (message: the hypothesis and the measured effect) and set best = it<N>.
+     Otherwise git -C rdk-mbm-research checkout -- . (revert) and record why.
+  7. Append one row to research/mbm/log.tsv and commit it.
+```
+
+**Objective (higher is better, compared in this order):**
+1. Valid successes on all 700 problems at 60 s (`ok` outcomes after the re-check).
+2. Fewer near misses (min clearance under 1 mm).
+3. Lower total median planning time across families.
+
+**Guardrails (any breach = reject, no exceptions):**
+- Zero new failures: no problem that is `ok` in `best` may be `invalid`, `error` or `timeout`.
+- Per family, median planning time at most +10% and p95 at most +20% versus `best` (same
+  machine). Pure-speed iterations must not lower success.
+- Per family, median joint path length at most +5%.
+- rdk's `go test ./motionplan/...` passes.
+- No change to motion-testing's scoring, thresholds or problem data during the loop (the yardstick
+  stays fixed; harness bugs found mid-loop stop the loop and go to the human).
+
+**Log row (`log.tsv` columns):** iteration, date, hypothesis, rdk commit (or "reverted"), files
+touched, failing.set fixed/total, canary new failures, full-set valid successes, invalid, near
+misses, timeouts, max median-time ratio, max p95-time ratio, max path-length ratio, verdict
+(kept/rejected), reason.
+
+**Stop when any holds:**
+- All of `failing.set` succeeds, near misses do not increase, and every guardrail holds: done.
+- 15 iterations, or 3 consecutive rejected iterations on the same candidate fix (move to the next
+  candidate; when the list is exhausted, stop and report).
+- A guardrail can only be met by changing the yardstick: stop and ask the human.
+
+---
+
+## Phase 4: confirm and hand off
+
+1. Re-run the final `best` full tier twice more on the user's machine; every kept improvement must
+   hold in all three runs (planning is mostly deterministic per seed, but timing near 60 s and
+   grazing contacts can flip).
+2. Cross-CPU check: push the worktree branch to the user's rdk fork (`hipsterbrown/rdk`, only after
+   asking the user), then run the fork's "MBM compare" workflow with that ref as `modified_ref`.
+   `use-rdk.sh` clones `viamrobotics/rdk` only, so add an optional `RDK_REPO` input to the workflow
+   and script first. The compare must show the fixed problems fixed on x86 too.
+3. Write `research/mbm/report.md`: what changed in rdk (diff summary), the before/after table for
+   the 12 problems, the guardrail numbers, rejected hypotheses and why, and the risks for the
+   motion team (e.g. a clearance margin changes behaviour in tight real cells). Update the doc's
+   "First benchmark results" section with a short "after" note and link the report.
+4. Hand to the user. Opening an rdk PR is the user's call, not the loop's.
+
+---
+
+## Roles
+
+- **Controller (Opus):** owns the loop: picks hypotheses, reads results, applies the keep/revert
+  rule, writes log rows and findings. Never edits rdk itself during an iteration.
+- **Implementer (Sonnet), one per iteration:** given the hypothesis, the exact files and the
+  guardrails, makes the minimal rdk change and runs step 3. Reports the diff.
+- **Reviewer (Opus), on kept changes only:** checks the diff is the stated hypothesis and nothing
+  more, and that it doesn't game the benchmark (e.g. special-casing Panda link names, loosening the
+  0 mm final check, or skipping validation when time is short).
+
+## Time budget (estimates; measure in Phase 2)
+
+- Fast check (about 80 plans): 3 to 5 minutes on the M4 Pro.
+- Full tier (700 plans): about 20 to 30 minutes (the PR tier's 210 plans took 7 minutes).
+- About 40 minutes per kept iteration and 5 to 10 per rejected one; 15 iterations is a working day
+  at most.
