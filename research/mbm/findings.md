@@ -30,7 +30,7 @@
 - Cost of checking every state: paired time median up to 1.34x, p95 up to 2.32x per family. Any real
   fix must beat this.
 
-## Iteration 2: sound per-step displacement bound (rejected, patch in patches/it2-displacement-bound.patch)
+## Iteration 2: sound per-step displacement bound (rejected, saved on rdk branch mbm-research-it2)
 
 - Steps sized so no geometry point moves more than 2 mm per step, using a configuration-independent
   per-joint reach (sum of downstream link norms + geometry extent), and skips sized by the same bound

@@ -239,8 +239,11 @@ for iteration in 1..:
      bin/mbm-score diff --unstable=... baseline-mac it<N> for the cumulative caps.
   6. Keep if every guardrail holds and the objective improved; then commit in the worktree
      (message: the hypothesis and the measured effect) and set best = it<N>.
-     Otherwise revert in the worktree only: git -C /Users/nick.hehr/src/rdk-mbm-research
-     checkout -- . && git -C /Users/nick.hehr/src/rdk-mbm-research clean -fd; record why.
+     Otherwise first save the attempt as a commit on its own branch (git -C <worktree> switch -c
+     mbm-research-it<N>, git add -A, commit, switch back to mbm-research) so later iterations can
+     build on it, then revert in the worktree only: git -C /Users/nick.hehr/src/rdk-mbm-research
+     checkout -- . && git -C /Users/nick.hehr/src/rdk-mbm-research clean -fd; record why. (Never save
+     attempts with plain `git diff`: this repo's diff.external is difftastic, which writes no patch.)
   7. Append one row to research/mbm/log.tsv and commit it.
 ```
 
